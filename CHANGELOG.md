@@ -2,6 +2,13 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.6.0](https://github.com/eatingDream-antigravity-plugins/clam-guard/compare/v1.5.2...v1.6.0) (2026-11-28)
+
+
+### Features
+
+* add real-time SoC temperature, session lock/display power sensors, Panel Kit v0.4.1, self-explanatory UX, and server-persisted confirmations ([#37](https://github.com/eatingDream-antigravity-plugins/clam-guard/issues/37)) ([810474a](https://github.com/eatingDream-antigravity-plugins/clam-guard/commit/810474a6f8cac2e1a2c9bef34795710b39c4d73d))
+
 ## [1.5.2](https://github.com/eatingDream-antigravity-plugins/clam-guard/compare/v1.5.1...v1.5.2) (2026-11-28)
 
 
