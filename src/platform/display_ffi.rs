@@ -425,6 +425,16 @@ fn run_cmd_status(cmd: &str, args: &[&str], timeout_ms: u64) -> bool {
     }
 }
 
+#[cfg(all(target_os = "macos", not(test)))]
+pub fn session_is_locked_fast() -> Option<bool> {
+    darwin::session_is_locked()
+}
+
+#[cfg(any(not(target_os = "macos"), test))]
+pub fn session_is_locked_fast() -> Option<bool> {
+    None
+}
+
 #[derive(Debug, Default, Clone, Copy)]
 pub struct MacOsDisplayBackend;
 
@@ -514,6 +524,9 @@ impl DisplayBackend for MacOsDisplayBackend {
     fn sleep_display_now(&self) -> bool {
         #[cfg(any(test, feature = "test-mocks"))]
         if let Some(res) = with_mock_display(|st| {
+            if st.mode == "fail_sleep" {
+                return false;
+            }
             st.asleep = true;
             true
         }) {

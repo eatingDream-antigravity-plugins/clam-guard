@@ -11,7 +11,7 @@
 </head>
 <body style="background:#0B0D12">
 <div id="app">
-<div id="boot-shell" class="boot-frame"><div class="boot-bar"><span class="boot-dot"></span>Clam Guard</div></div>
+<div id="boot-shell" class="boot-frame"><div class=boot-bar><span class=boot-dot></span>Clam Guard</div></div>
 <div id=shell class="c sh" hidden>
 <header class="hd">
 <div class=em><svg viewBox="0 0 16 16"><path d="M3 4.5h10v6H3zM1.5 12.5h13"/></svg><span id=hd class=dt></span></div>
@@ -21,77 +21,26 @@
 <div class="f g6">
 <button id=auto-chip class="ch mn ns" data-a=auto><span class=cd></span><span id=auto-lbl></span></button>
 <div id=lang-grp class="lg ns"><button data-lg=en>EN</button><button data-lg=zh-CN>中文</button></div>
-<button id=cfg-btn class="b i" data-a=cfg aria-expanded=false><svg viewBox="0 0 16 16"><path d="M2 4h2.5M7.5 4H14M2 8h6.5M11.5 8H14M2 12h2.5M7.5 12H14"/><circle cx=6 cy=4 r=1.5 /><circle cx=10 cy=8 r=1.5 /><circle cx=6 cy=12 r=1.5 /></svg></button>
+<button id=cfg-btn class="b i" data-a=cfg aria-expanded=false><svg viewBox="0 0 16 16"><path d="M2 4h2.5M7.5 4H14M2 8h6.5M11.5 8H14M2 12h2.5M7.5 12H14"/><circle cx=6 cy=4 r=1.5/><circle cx=10 cy=8 r=1.5/><circle cx=6 cy=12 r=1.5/></svg></button>
 <button id=refresh-btn class="b i" data-a=refresh><svg viewBox="0 0 16 16"><path d="M14 8a6 6 0 1 1-1.8-4.2M14 2v4h-4"/></svg></button>
 </div>
 </header>
 <div id=swp class=sp hidden><div class=si></div></div>
-<div id="bnr" class=bn role=status hidden><span id=bnr-t class=el></span><div class="f g6"><button id=bnr-det class="b s" data-a=bnr-det hidden></button><button id=bnr-act class="b s" data-a=bnr-retry hidden></button><button id=bnr-x class="b x" data-a=bnr-dismiss>×</button></div></div>
-<section id=cfg-drawer class="c card cfg" hidden>
-<div class=r><div class="f lb"><span id=ch></span><span id=co class=bg data-k=ok hidden></span></div><button id=cx class="b x" data-a=cx>×</button></div>
-<div id=ce class=bn data-k=wn hidden><span id=cet></span></div>
-<div id=cr class="c bt1 g8"></div>
-<div class="r co m"><span class="mn el"><span id=cf></span> <span id=cp></span></span><button id=cb class="b s" data-a=cp></button></div>
-</section>
-<div class=gd>
-<section class="card hero fl"><div class=hg>
-<div><div id=k0 class=kl></div><div class=hv><span id=h-lid-d></span><span id=h-lid>-</span></div><div id=h-lid-s class="m el" hidden></div></div>
-<div><div id=k1 class=kl></div><div class=hv><span id=h-scr-d></span><span id=h-scr>-</span></div><div id=h-scr-s class="m el" hidden></div></div>
-<div><div id=k2 class=kl></div><div class=hv><span id=h-thm-d></span><span id=h-thm>-</span></div><div id=h-fan-s class="m mn el" hidden></div></div>
-<div><div id=k3 class=kl></div><div class=hv><span id=h-pwr-d></span><span id=h-pwr class=mn>-</span></div><div id=hbb class=mb hidden><div id=hbf class=mf></div></div><div id=h-pwr-s class="m el" hidden></div></div>
-</div></section>
-<section class="c card">
-<div class=r><div class="f lb m0"><span id=k7 class=el></span></div><span id=mb class=bg hidden></span></div>
-<div id=m-sum class="m2 el"></div>
-<div id=mode-rail class=sr role=radiogroup><div class=th></div></div>
-<div id=ac-row class="r bt1"><span id=ac-lbl class=m2></span><div id=ac-grp class=ss role=radiogroup></div></div>
-<div class="r bt1">
-<span id=k8 class=m2></span>
-<div class="f g4"><button id=jd class="b i ns" data-js=-1>−</button><span id=sv class="sv mn"></span><button id=ji class="b i ns" data-js=1>+</button><button id=ar class="b s" data-a=jauto></button></div>
-</div>
-</section>
-<section class="c card">
-<div class=r><div class="f lb m0"><span id=k4 class=el></span><span id=bt class=bg hidden></span></div><span id=bv class="hn mn">-</span></div>
-<div class="f g8">
-<button class="b i ns" data-bs=-5 aria-label="-5%">−</button>
-<div id=bright-track class=ns role=slider aria-labelledby=k4 tabindex=0 aria-valuemin=0 aria-valuemax=100><div class=pr><div class=pf></div></div><div class=ph></div></div>
-<button class="b i ns" data-bs=5 aria-label="+5%">+</button>
-</div>
-<div id=prs-grp class=ps role=radiogroup></div>
-<div id=bc class=m hidden></div>
-<div class="r bt1">
-<span id=scr-foot class="m el"></span>
-<button id="lock-btn" class="b lk ns" data-a=lock><svg viewBox="0 0 16 16"><rect x=3 y=7.5 width=10 height=6.5 rx=1.5 /><path d="M5.5 7.5V5a2.5 2.5 0 0 1 5 0v2.5"/></svg><span id=k6></span></button>
-</div>
-</section>
-<section id="guard-card" class="c card">
-<div class=r><div class="f lb m0"><span id=k5 class=el></span></div><span id=h-grd class=bg>-</span></div>
-<div class=r><span id=gs class="m2 el"></span><button id=guard-btn class="b ns" data-a=guard></button></div>
-<div class="r bt1"><span id=tc-lbl class=m2></span><div id=tc-grp class=ss role=radiogroup></div></div>
-<div class="r bt1"><span id=int-lbl class="m el"></span><button id=int-btn class="b s ns" data-a=cfg></button></div>
-</section>
-<section id="fan-card" class="c card">
-<div class=r><div class="f lb m0"><svg class=fg viewBox="0 0 16 16"><circle cx=8 cy=8 r=1.4 /><path d="M8 6.5c0-2.5 2-4 3.2-2.6s0 2.6-2 3.3m1.3.8c2.5 0 4 2 2.6 3.2s-2.6 0-3.3-2m-.8 1.3c0 2.5-2 4-3.2 2.6s0-2.6 2-3.3m-1.3-.8c-2.5 0-4-2-2.6-3.2s2.6 0 3.3 2"/></svg><span id=k9></span><span id=frpm class="fr mn el">-</span></div><span id=fth class=bg></span></div>
-<div id=frow2 class="r bt1"><div class="f g8 m0"><span id=ka class=kl></span><span id=fctrl class=el>-</span></div><span id=fown class=bg></span></div>
-<div id=fcap class=m></div>
-</section>
-<details id=diag-tray class=fl>
-<summary class="r ns"><span class="f g8 m0"><span id=kb class=st></span><span id=tp class="pv m el mn"></span></span><svg class=ci viewBox="0 0 16 16"><path d="m6 12 4-4-4-4"/></svg></summary>
-<div class=tb>
-<div class=tp>
-<div class=c><div id=kc class=kl></div><div class="cv mn"><span id=dmu>-</span><span id=dmt class=m2></span></div><div class=mb><div id=dmf class=mf></div></div><div id=dc class=m2></div></div>
-<div class=c><div id=kd class=kl></div><div id=dld class="cv mn">-</div><div id=dsp class="m2 mn"></div><div id=ds class=m2></div><div id=dlm class=m2></div></div>
-</div>
-<div class="c tc"><div id=de class=ev></div></div>
-<footer class="r co m"><span id=dh class="mn el"><span id=dhi></span> · <span id=ht></span></span><span id=ft class=mn></span></footer>
-</div>
-</details>
+<div id="bnr" class=bn role=status hidden></div>
+<section id=cfg-drawer class="c card cfg" hidden></section>
+<div id=gd class=gd>
+<section id=hero-c class="card hero fl"></section>
+<section id=c1 class="c card"></section>
+<section id=c2 class="c card"><div id=c2f class="act2 bt1"><button id="sleep-btn" class="b ns" data-a=sleep></button><button id="lock-btn" class="b ns" data-a=lock></button></div></section>
+<section id=guard-card class="c card"></section>
+<section id="fan-card" class="c card"></section>
+<details id=diag-tray class=fl></details>
 </div>
 </div>
-<div id=cfm-ov class=ov hidden><div class="c card cfm" role=dialog aria-modal=true aria-labelledby=cfm-t><div id=cfm-t class=lb></div><div id=cfm-b class=m2></div><label class="f g6 ns m2 ck"><input id=cfm-chk type=checkbox><span id=cfm-rem></span></label><div class="f g6 cfma"><button id=cfm-no class=b data-a=cfm-no></button><button id=cfm-ok class="b cta" data-a=cfm-ok></button></div></div></div>
-<div id=emp class="c card ep ew" hidden><div class="em ee"><svg viewBox="0 0 16 16"><path d="M3 4.5h10v6H3zM1.5 12.5h13"/></svg><span class=dt></span></div><div id=emp-msg class=m2></div><div class="f g6"><button id=emp-btn class="b cta" data-a=refresh hidden></button><button id=emp-det class="b s" data-a=emp-det hidden></button></div></div>
+<div id=cfm-ov class=ov hidden></div>
+<div id=emp class="c card ep ew" hidden></div>
 <div id=raw class="raw mn" hidden></div>
 </div>
-<script>/*__MAC_CLAMSHELL_BOOT__*//*__INLINE_JS__*/</script>
+<script type="module">/*__MAC_CLAMSHELL_BOOT__*//*__INLINE_JS__*/</script>
 </body>
 </html>

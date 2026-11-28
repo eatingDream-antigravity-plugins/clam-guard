@@ -266,6 +266,8 @@ pub fn summarize_for_model(s: &TelemetrySnapshot) -> String {
                         "已熄屏，唤醒后恢复 {}%",
                         s.display.saved_percent.or(s.display.percent).unwrap_or(20)
                     )
+                } else if s.display.percent == Some(0) {
+                    "0%（亮屏 · 背光 0%）".to_string()
                 } else {
                     format!("{}%（亮屏中）", s.display.percent.unwrap_or(0))
                 }
@@ -327,6 +329,8 @@ pub fn summarize_for_model(s: &TelemetrySnapshot) -> String {
                         "Screen Off, restores {}% on wake",
                         s.display.saved_percent.or(s.display.percent).unwrap_or(20)
                     )
+                } else if s.display.percent == Some(0) {
+                    "0% (Screen On · 0% Backlight)".to_string()
                 } else {
                     format!("{}% (Screen On)", s.display.percent.unwrap_or(0))
                 }
@@ -572,7 +576,10 @@ impl<P: ProbeBackend, D: DisplayBackend> TelemetryEngine<P, D> {
             sw.last_good = updated.clone();
             sw.last_error = None;
         }
-        if patch.guard_enabled.is_some() || patch.thermal_bright_cap_pct.is_some() {
+        if patch.guard_enabled.is_some()
+            || patch.thermal_bright_cap_pct.is_some()
+            || patch.lock_auto_sleep.is_some()
+        {
             self.notify_guard_wake();
         }
         self.invalidate_cache();
@@ -600,6 +607,40 @@ impl<P: ProbeBackend, D: DisplayBackend> TelemetryEngine<P, D> {
     pub fn detect_lang(&self) -> Lang {
         let (settings, _) = self.reload_settings_if_changed();
         detect_lang(settings.lang.as_deref())
+    }
+
+    pub fn sleep_display(&self) -> Result<(bool, u64), String> {
+        let t0 = Instant::now();
+        if !self.display.sleep_display_now() {
+            return Err("failed to put display to sleep via pmset displaysleepnow".to_string());
+        }
+        self.invalidate_cache();
+        let all_asleep = || {
+            let (builtins, externals) = self.display.get_displays();
+            if builtins.is_empty() && externals.is_empty() {
+                self.probe.probe_hardware_live_fast().display_asleep == Some(true)
+            } else {
+                builtins
+                    .iter()
+                    .chain(externals.iter())
+                    .all(|&id| self.display.is_asleep(id) == Some(true))
+            }
+        };
+        #[cfg_attr(not(all(target_os = "macos", not(test))), allow(unused_mut))]
+        let mut asleep_now = all_asleep();
+        #[cfg(all(target_os = "macos", not(test)))]
+        if !asleep_now {
+            for _ in 0..3 {
+                std::thread::sleep(Duration::from_millis(40));
+                if all_asleep() {
+                    asleep_now = true;
+                    break;
+                }
+            }
+            self.invalidate_cache();
+        }
+        let server_ms = t0.elapsed().as_millis() as u64;
+        Ok((asleep_now, server_ms))
     }
 
     pub fn lock_screen(&self) -> Result<(LockScreenOutcome, u64, u64), String> {

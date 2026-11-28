@@ -320,7 +320,7 @@ fn cli_hook_and_mcp_stdio_end_to_end() {
     );
 
     let tools = rpc(2, "tools/list", json!({}));
-    assert_eq!(tools["result"]["tools"].as_array().unwrap().len(), 5);
+    assert_eq!(tools["result"]["tools"].as_array().unwrap().len(), 6);
 
     let res = rpc(
         3,
@@ -400,15 +400,19 @@ fn cli_hook_and_mcp_stdio_end_to_end() {
     let cfg = rpc(
         7,
         "tools/call",
-        json!({"name": "clamshell_configure", "arguments": {"modeOverride": "utility", "dismissed_confirms": ["mac_lock", "mac_guard"]}}),
+        json!({"name": "clamshell_configure", "arguments": {"modeOverride": "utility", "lockAutoSleep": false, "dismissed_confirms": ["mac_lock", "mac_sleep_display", "mac_guard"]}}),
     );
     assert_eq!(
         cfg["result"]["structuredContent"]["policy"]["profile"],
         "utility"
     );
     assert_eq!(
+        cfg["result"]["structuredContent"]["settings"]["lockAutoSleep"],
+        false
+    );
+    assert_eq!(
         cfg["result"]["structuredContent"]["settings"]["dismissedConfirms"],
-        json!(["mac_lock", "mac_guard"])
+        json!(["mac_lock", "mac_sleep_display", "mac_guard"])
     );
 
     let cfg_hash = cfg["result"]["structuredContent"]["hash"]
@@ -427,6 +431,25 @@ fn cli_hook_and_mcp_stdio_end_to_end() {
     assert_eq!(
         fresh_dedup["result"]["structuredContent"]["fromCache"],
         false
+    );
+
+    let sleep_res = rpc(
+        10,
+        "tools/call",
+        json!({"name": "clamshell_sleep_display", "arguments": {}}),
+    );
+    assert!(sleep_res["result"].get("isError").is_none());
+    assert_eq!(sleep_res["result"]["structuredContent"]["ok"], true);
+    assert_eq!(
+        sleep_res["result"]["structuredContent"]["displayAsleep"],
+        true
+    );
+    let saved_after_sleep: Value =
+        serde_json::from_str(&fs::read_to_string(dir.join("display-guard-state.json")).unwrap())
+            .unwrap();
+    assert_eq!(
+        saved_after_sleep["saved_brightness"], 0.55,
+        "clamshell_sleep_display must NEVER alter saved_brightness"
     );
 
     let lock_res = rpc(
@@ -511,6 +534,7 @@ fn mcp_plain_host_gets_supported_version_and_public_tools_only() {
         [
             "clamshell_panel",
             "clamshell_set_brightness",
+            "clamshell_sleep_display",
             "clamshell_lock_screen"
         ]
     );
@@ -912,7 +936,7 @@ fn mcp_enforces_session_tools_strict_apps_batching_and_lock_verification_status(
         assert!(responses[0]["result"]["capabilities"]
             .get("extensions")
             .is_none());
-        assert_eq!(responses[1]["result"]["tools"].as_array().unwrap().len(), 3);
+        assert_eq!(responses[1]["result"]["tools"].as_array().unwrap().len(), 4);
         assert_eq!(responses[2]["error"]["code"], -32602);
         assert_eq!(responses[3]["error"]["code"], -32602);
         assert!(

@@ -178,6 +178,32 @@ pub fn list_resources_json() -> Value {
     })
 }
 
+fn apply_ssr_theme(html: &str, theme: &str, last_host_theme: &str) -> String {
+    let eff = if theme == "system" {
+        last_host_theme
+    } else {
+        theme
+    };
+    if eff != "light" {
+        return html.to_string();
+    }
+    html.replacen(
+        "style=\"background:#0B0D12;color-scheme:dark\"",
+        "data-theme=\"light\" style=\"background:#F8FAFD;color-scheme:light\"",
+        1,
+    )
+    .replacen(
+        "<meta name=\"color-scheme\" content=\"dark\">",
+        "<meta name=\"color-scheme\" content=\"light\">",
+        1,
+    )
+    .replacen(
+        "<body style=\"background:#0B0D12\">",
+        "<body style=\"background:#F8FAFD\">",
+        1,
+    )
+}
+
 pub fn read_resource_json<P: ProbeBackend + 'static, D: DisplayBackend + 'static>(
     uri: &str,
     engine: &Arc<TelemetryEngine<P, D>>,
@@ -201,7 +227,12 @@ pub fn read_resource_json<P: ProbeBackend + 'static, D: DisplayBackend + 'static
         "window.__MAC_CLAMSHELL_BOOT__={};",
         serialize_boot_data(&boot_val)
     );
-    let html = template.render_with_boot(&boot_script);
+    let raw_html = template.render_with_boot(&boot_script);
+    let html = apply_ssr_theme(
+        &raw_html,
+        &collected.snapshot.settings.theme,
+        &collected.snapshot.settings.last_host_theme,
+    );
 
     Ok(json!({
         "contents": [
@@ -217,9 +248,20 @@ pub fn read_resource_json<P: ProbeBackend + 'static, D: DisplayBackend + 'static
     }))
 }
 
+fn empty_object_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+    })
+}
+
 pub fn is_tool_allowed(name: &str, apps_capable: bool) -> bool {
     match name {
-        "clamshell_panel" | "clamshell_set_brightness" | "clamshell_lock_screen" => true,
+        "clamshell_panel"
+        | "clamshell_set_brightness"
+        | "clamshell_sleep_display"
+        | "clamshell_lock_screen" => true,
         "clamshell_refresh" | "clamshell_configure" => apps_capable,
         _ => false,
     }
@@ -306,6 +348,10 @@ pub fn list_tools_json(apps_capable: bool) -> Value {
                             "type": "boolean",
                             "description": "Enable or pause the closed-lid display backlight and thermal guard."
                         },
+                        "lockAutoSleep": {
+                            "type": "boolean",
+                            "description": "Automatically turn off display power 4s after the screen locks while open (without changing brightness)."
+                        },
                         "thermalBrightCapPct": {
                             "type": "integer",
                             "minimum": 0,
@@ -339,6 +385,16 @@ pub fn list_tools_json(apps_capable: bool) -> Value {
                                 "pattern": "^[a-z0-9_-]+$"
                             },
                             "description": "Persisted first-time confirmation keys dismissed via Don't ask again."
+                        },
+                        "theme": {
+                            "type": "string",
+                            "enum": ["system", "light", "dark"],
+                            "description": "Preferred UI color theme ('system' follows Antigravity, 'light', or 'dark')."
+                        },
+                        "lastHostTheme": {
+                            "type": "string",
+                            "enum": ["light", "dark"],
+                            "description": "Last resolved Antigravity host theme ('light' or 'dark') persisted for Byte-0 SSR."
                         }
                     },
                     "additionalProperties": false
@@ -366,14 +422,16 @@ pub fn list_tools_json(apps_capable: bool) -> Value {
                 }
             },
             {
+                "name": "clamshell_sleep_display",
+                "title": "Turn Off Display",
+                "description": "Turn off display power immediately via pmset displaysleepnow without locking the session, sleeping the Mac, or altering saved brightness. Moving the pointer or pressing a key wakes the screen at its original brightness.",
+                "inputSchema": empty_object_schema()
+            },
+            {
                 "name": "clamshell_lock_screen",
                 "title": "Lock Mac Screen",
                 "description": "Lock the macOS screen immediately without putting the Mac to sleep, keeping background builds and AI agents running. Uses native SACLockScreenImmediate with CGSession fallback. The pmset fallback requires a verified macOS session lock.",
-                "inputSchema": {
-                    "type": "object",
-                    "properties": {},
-                    "additionalProperties": false
-                }
+                "inputSchema": empty_object_schema()
             }
         ]
     });
@@ -408,6 +466,8 @@ fn tool_error(lang: Lang, kind: &str, detail: impl Into<String>) -> Value {
         (Lang::En, "config_failed") => "Couldn't save settings.",
         (Lang::ZhCn, "brightness_failed") => "亮度调节失败。",
         (Lang::En, "brightness_failed") => "Couldn't change brightness.",
+        (Lang::ZhCn, "sleep_failed") => "熄屏失败。",
+        (Lang::En, "sleep_failed") => "Couldn't turn off the screen.",
         (Lang::ZhCn, "lock_failed") => "锁屏失败。",
         (Lang::En, "lock_failed") => "Couldn't lock the screen.",
         (Lang::ZhCn, "unknown_tool") => "不支持的操作。",
@@ -586,6 +646,51 @@ pub fn call_tool_json<P: ProbeBackend + 'static, D: DisplayBackend + 'static>(
                 }
             }
         }
+        "clamshell_sleep_display" => {
+            if let Some(obj) = args.as_object() {
+                if let Some(unknown) = obj.keys().next() {
+                    return tool_error(
+                        engine.detect_lang(),
+                        "invalid_args",
+                        format!("Invalid sleep_display arguments: unknown field `{unknown}`"),
+                    );
+                }
+            }
+            match engine.sleep_display() {
+                Ok((asleep_now, server_ms)) => {
+                    let slept_at_ms = now_epoch_ms() as u64;
+                    let text = match (engine.detect_lang(), asleep_now) {
+                        (Lang::ZhCn, true) => {
+                            "已关闭屏幕显示（Mac 保持唤醒，动一下鼠标或按键即可恢复原亮度）。"
+                                .to_string()
+                        }
+                        (Lang::ZhCn, false) => {
+                            "已发送熄屏指令（待显示器确认关闭），Mac 保持唤醒。".to_string()
+                        }
+                        (Lang::En, true) => {
+                            "Display turned off. Your Mac stays awake and restores its brightness on wake."
+                                .to_string()
+                        }
+                        (Lang::En, false) => {
+                            "Display sleep requested (awaiting display power confirmation). Your Mac stays awake."
+                                .to_string()
+                        }
+                    };
+                    json!({
+                        "content": [{ "type": "text", "text": text }],
+                        "structuredContent": {
+                            "ok": true,
+                            "verified": asleep_now,
+                            "displayAsleep": asleep_now,
+                            "asleep": asleep_now,
+                            "slept_at_ms": slept_at_ms,
+                            "serverMs": server_ms
+                        }
+                    })
+                }
+                Err(err) => tool_error(engine.detect_lang(), "sleep_failed", err),
+            }
+        }
         "clamshell_lock_screen" => match engine.lock_screen() {
             Ok((outcome, locked_at_ms, server_ms)) => {
                 let method = outcome.method;
@@ -633,13 +738,14 @@ mod tests {
     #[test]
     fn mcp_tool_names_stay_within_64_chars_and_errors_are_localized() {
         let tools = list_tools_json(true)["tools"].as_array().unwrap().clone();
-        assert_eq!(tools.len(), 5);
+        assert_eq!(tools.len(), 6);
         for tool in &tools {
             let name = tool["name"].as_str().unwrap();
+            let namespaced = format!("mcp_{SERVER_NAME}_{SERVER_NAME}_{name}");
             assert!(
-                name.len() <= 64,
-                "tool name {name} exceeds 64 chars ({})",
-                name.len()
+                name.len() <= 64 && namespaced.len() <= 64,
+                "tool name {namespaced} exceeds 64 chars ({})",
+                namespaced.len()
             );
         }
         let zh_err = tool_error(Lang::ZhCn, "lock_failed", "raw stderr");

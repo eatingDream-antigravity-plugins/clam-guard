@@ -79,6 +79,10 @@ pub trait ProbeBackend: Send + Sync {
     fn thermal_pressure_fast(&self) -> String {
         "unknown".to_string()
     }
+    /// Uncached session lock probe (`<0.1ms` IOKit / CoreGraphics, zero subprocesses).
+    fn screen_locked_fast(&self) -> Option<bool> {
+        None
+    }
 }
 
 pub fn parse_bool_token(val: &str) -> Option<bool> {
@@ -1793,7 +1797,7 @@ fn probe_screen_locked() -> Option<bool> {
     }
     #[cfg(target_os = "macos")]
     {
-        native::screen_locked_iokit()
+        native::screen_locked_iokit().or_else(super::display_ffi::session_is_locked_fast)
     }
     #[cfg(not(target_os = "macos"))]
     None
@@ -1963,6 +1967,10 @@ impl ProbeBackend for MacOsProbeBackend {
             return pressure;
         }
         native_thermal_pressure().unwrap_or("unknown").to_string()
+    }
+
+    fn screen_locked_fast(&self) -> Option<bool> {
+        probe_screen_locked()
     }
 
     fn probe_hardware(&self) -> HardwareProbe {

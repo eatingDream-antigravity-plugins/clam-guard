@@ -42,7 +42,7 @@ All notable changes to this project will be documented in this file.
 
 ### Bug Fixes
 
-* align display branding and panel wordmark to ClamGuard ([#23](https://github.com/eatingDream-antigravity-plugins/mac-clamshell-mcp/issues/23)) ([1117957](https://github.com/eatingDream-antigravity-plugins/mac-clamshell-mcp/commit/1117957db388fdedce6ea28b9d38906ae3bf4231))
+* align display branding and panel wordmark to Clam Guard ([#23](https://github.com/eatingDream-antigravity-plugins/mac-clamshell-mcp/issues/23)) ([1117957](https://github.com/eatingDream-antigravity-plugins/mac-clamshell-mcp/commit/1117957db388fdedce6ea28b9d38906ae3bf4231))
 
 ## [1.4.1](https://github.com/eatingDream-antigravity-plugins/mac-clamshell-mcp/compare/v1.4.0...v1.4.1) (2026-11-26)
 

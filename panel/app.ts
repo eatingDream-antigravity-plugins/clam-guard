@@ -1,203 +1,82 @@
 import { App } from "./kit/bridge.ts";
-import type { HostContext, ToolCallResult } from "./kit/bridge.ts";
+import type { HostContext, ThemePreference, ToolCallResult } from "./kit/bridge.ts";
 import { attachRevealRefresh, createAdaptivePoller } from "./polling.ts";
 import type { PollerMetrics } from "./polling.ts";
 import { clampPercent, createBrightnessController } from "./brightness.ts";
 import {
-  computeOptimisticState,
-  describeFanState,
-  describeGuardStatus,
-  describeSessionDisplay,
-  describeThrottleSummary,
-  fmtDur,
-  formatThermalDisplay,
-  I18N,
-  mapBridgeError,
-  resolvePanelLang,
-  t,
+  computeOptimisticState, describeFanState, describeGuardStatus, describeSessionDisplay,
+  describeThrottleSummary, fmtDur, formatThermalDisplay, I18N, mapBridgeError, MK, resolvePanelLang, t,
 } from "./model.ts";
 import type { BadgeKind, PanelLang, PanelSnapshot, SettingsState } from "./model.ts";
 
-interface ErrSpec {
-  key?: string;
-  br?: string;
-  raw?: string;
-  vars?: Record<string, string | number>;
-}
-
-interface FeedbackState {
-  k: "ok" | "er";
-  spec: ErrSpec;
-  retry: (() => void) | null;
-}
-
-interface EmptyState {
-  sp?: ErrSpec;
-  k?: string;
-  r?: 1 | boolean;
-}
-
-interface RpcError extends Error {
-  isBridge?: boolean;
-  errorKind?: string;
-  errorDetail?: string;
-}
-
-interface ConfirmSpec {
-  key: "mac_lock" | "mac_brightness_zero" | "mac_guard";
-  titleKey: string;
-  bodyKey: string;
-  onConfirm: (dismissed: string[] | null) => void;
-  onCancel?: () => void;
-}
-
+type ErrSpec = readonly [key?: string, br?: string, raw?: string, vars?: Record<string, string | number>];
+type FeedbackState = readonly [k: "ok" | "er", sp: ErrSpec, retry: (() => void) | null];
+type EmptyState = readonly [sp?: ErrSpec, k?: string, r?: 1 | boolean];
+type ConfirmKey = "mac_lock" | "mac_sleep_display" | "mac_brightness_zero" | "mac_guard";
+type ConfirmSpec = readonly [key: ConfirmKey, titleKey: string, bodyKey: string, onConfirm: (d: string[] | null) => void, onCancel?: () => void];
 type TimerId = ReturnType<typeof setTimeout> | null;
-type CfgEntry = readonly [
-  labelKey: string,
-  attr: string,
-  vals: readonly (string | number)[],
-  settingKey?: keyof SettingsState,
-  isNum?: 1,
-];
+type CfgEntry = readonly [labelKey: string, attr: string, vals: readonly (string | number)[], settingKey?: keyof SettingsState, isNum?: 1];
+interface RpcError extends Error { isBridge?: boolean; errorKind?: string; errorDetail?: string; }
+interface CachedSnap { v: 1; savedAt: number; data: PanelSnapshot; }
 
-const doc = document;
-const docEl = doc.documentElement;
-const $ = (id: string): HTMLElement | null => doc.getElementById(id);
-const root = $("app");
-const st = globalThis.setTimeout;
-const ct = (id: TimerId): void => {
-  if (id !== null) clearTimeout(id);
-};
-const M = Math;
+const doc = document, docEl = doc.documentElement, $ = (id: string): HTMLElement | null => doc.getElementById(id), root = $("app");
+const st = globalThis.setTimeout, ct = (id: TimerId): void => { if (id !== null) clearTimeout(id); }, M = Math, FIN = Number.isFinite, ARR = Array.isArray, NOOP = (): void => {};
 
 const boot: PanelSnapshot | null =
-  typeof window < "u"
-    ? (window as Window & { __MAC_CLAMSHELL_BOOT__?: PanelSnapshot | null }).__MAC_CLAMSHELL_BOOT__ || null
-    : null;
+  typeof window < "u" ? (window as Window & { __MAC_CLAMSHELL_BOOT__?: PanelSnapshot | null }).__MAC_CLAMSHELL_BOOT__ || null : null;
 
-const PR = [0, 20, 50, 80, 100] as const;
-const MD = ["auto", "normal", "utility", "eco", "strict"] as const;
-const AC_VALS = ["utility", "eco"] as const;
-const TC_VALS = [0, 30, 50, 70] as const;
-const LKEY = "mac-clamshell-lang";
-const SKEY = "mac-clamshell-snap";
-const DKEY = "mac-clamshell-dismissed";
-const AC = "aria-checked";
-const AD = "aria-disabled";
-const AP = "aria-pressed";
-const AR = "ArrowRight";
-const AL = "ArrowLeft";
-const PU = "pointerup";
-const PC = "pointercancel";
+const PR = [0, 20, 50, 80, 100] as const, MD = ["auto", "normal", "utility", "eco", "strict"] as const, AC_VALS = ["utility", "eco"] as const, TC_VALS = [0, 30, 50, 70] as const;
+const LKEY = "mac-clamshell-lang", SKEY = "mac-clamshell-snap", DKEY = "mac-clamshell-dismissed";
+const AC = "aria-checked", AD = "aria-disabled", AP = "aria-pressed", AR = "ArrowRight", AL = "ArrowLeft";
+const K_BT = "bright-track", K_TC = "textContent", K_SA = "setAttribute", K_GA = "getAttribute", K_DIS = "disabled", K_PD = "preventDefault", K_CE = "createElement", K_AP = "appendChild", K_ON = "addEventListener", K_HID = "hidden", K_STY = "style", K_SETT = "settings", K_DISP = "display", K_POL = "policy", K_LAS = "lockAutoSleep", K_GE = "guardEnabled", K_PIS = "pollIntervalSec", K_BPIS = "bgPollIntervalSec", K_GS = "guardStatus", K_CT = "cpuTopology", K_DC = "dismissedConfirms", K_TS = "timestamp", K_UCH = "unchanged", K_LID = "lidState", K_ASL = "asleep";
 
 const CFG: readonly CfgEntry[] = [
+  ["c0", "th", ["system", "light", "dark"], "theme"],
   ["a1", "cl", ["auto", "en", "zh-CN"]],
-  ["c7", "pl", [0, 3, 5, 10, 30], "pollIntervalSec", 1],
-  ["c8", "bg", [0, 10, 30, 60, -1], "bgPollIntervalSec", 1],
+  ["c7", "pl", [0, 3, 5, 10, 30], K_PIS, 1],
+  ["c8", "bg", [0, 10, 30, 60, -1], K_BPIS, 1],
 ];
 
-const MK: Record<string, string> = { auto: "m0", normal: "m1", utility: "m2", eco: "m3", strict: "m4" };
 const KK: Record<string, string> = {
-  no_builtin_display: "e4",
-  invalid_brightness: "e5",
-  config_failed: "e3",
-  brightness_failed: "e1",
-  lock_failed: "e2",
-  invalid_args: "e6",
-  unknown_tool: "e7",
+  no_builtin_display: "e4", invalid_brightness: "e5", config_failed: "e3", brightness_failed: "e1",
+  sleep_failed: "e8", lock_failed: "e2", invalid_args: "e6", unknown_tool: "e7",
 };
 
-const storeL = (v?: string | null): string | null => {
-  try {
-    if (typeof localStorage >= "u") return null;
-    if (v === undefined) return localStorage.getItem(LKEY);
-    if (v === null) localStorage.removeItem(LKEY);
-    else localStorage.setItem(LKEY, v);
-    return v;
-  } catch {
-    return null;
-  }
+const lsG = (k: string): string | null => { try { return typeof localStorage < "u" ? localStorage.getItem(k) : null; } catch { return null; } };
+const lsS = (k: string, v: string | null): void => { try { if (typeof localStorage < "u") v === null ? localStorage.removeItem(k) : localStorage.setItem(k, v); } catch {} };
+const storeL = (v?: string | null): string | null => (v === undefined ? lsG(LKEY) : (lsS(LKEY, v), v));
+const lsJson = (k: string, v?: unknown): unknown => {
+  if (v !== undefined) { lsS(k, JSON.stringify(v)); return v; }
+  try { const r = lsG(k); return r ? JSON.parse(r) : null; } catch { return null; }
 };
 
-const loadDismissedLocal = (): string[] => {
-  try {
-    if (typeof localStorage >= "u") return [];
-    const raw = localStorage.getItem(DKEY);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === "string" && x.length > 0) : [];
-  } catch {
-    return [];
-  }
-};
-
-const saveDismissedLocal = (keys: readonly string[]): void => {
-  try {
-    if (typeof localStorage >= "u") return;
-    localStorage.setItem(DKEY, JSON.stringify(keys));
-  } catch {}
-};
-
-interface CachedSnap {
-  v: 1;
-  savedAt: number;
-  data: PanelSnapshot;
-}
-
-const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
-
+const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !ARR(v);
 const loadSnap = (): CachedSnap | null => {
-  try {
-    if (typeof localStorage >= "u") return null;
-    const raw = localStorage.getItem(SKEY);
-    if (!raw) return null;
-    const p = JSON.parse(raw) as Partial<CachedSnap> | null;
-    if (!isObj(p) || p.v !== 1 || typeof p.savedAt !== "number" || !Number.isFinite(p.savedAt) || !isObj(p.data)) {
-      return null;
-    }
-    const d = p.data as PanelSnapshot;
-    if (!isObj(d.host) || !isObj(d.settings) || !isObj(d.policy) || !isObj(d.display)) return null;
-    if (d.cpuTopology !== undefined && !isObj(d.cpuTopology)) return null;
-    if (d.host.memory !== undefined && !isObj(d.host.memory)) return null;
-    return p as CachedSnap;
-  } catch {
-    return null;
-  }
+  const p = lsJson(SKEY) as Partial<CachedSnap> | null, d = p?.data as PanelSnapshot | undefined;
+  return isObj(p) && p.v === 1 && typeof p.savedAt === "number" && FIN(p.savedAt) && isObj(d) &&
+    isObj(d.host) && isObj(d[K_SETT]) && isObj(d[K_POL]) && isObj(d[K_DISP]) &&
+    (d[K_CT] === undefined || isObj(d[K_CT])) && (d.host.memory === undefined || isObj(d.host.memory))
+    ? (p as CachedSnap) : null;
 };
-
 const saveSnap = (s: PanelSnapshot | null): void => {
-  if (!s || s.unchanged) return;
-  try {
-    if (typeof localStorage >= "u") return;
-    const { brightnessAction: _ba, paths, ...rest } = s as PanelSnapshot & {
-      paths?: { settingsPath?: string; binaryPath?: string };
-    };
-    const data = paths?.settingsPath ? { ...rest, paths: { settingsPath: paths.settingsPath } } : rest;
-    localStorage.setItem(SKEY, JSON.stringify({ v: 1, savedAt: Date.now(), data }));
-  } catch {}
+  if (!s || s[K_UCH]) return;
+  const { brightnessAction: _, paths, ...rest } = s as PanelSnapshot & { paths?: { settingsPath?: string; binaryPath?: string } };
+  lsJson(SKEY, { v: 1, savedAt: Date.now(), data: paths?.settingsPath ? { ...rest, paths: { settingsPath: paths.settingsPath } } : rest });
 };
 
 const cachedSnap = loadSnap();
 const snapNewer = (c: PanelSnapshot, b: PanelSnapshot): boolean => {
-  const ct0 = c.timestamp ? Date.parse(c.timestamp) : NaN;
-  const bt0 = b.timestamp ? Date.parse(b.timestamp) : NaN;
-  return !Number.isFinite(ct0) || !Number.isFinite(bt0) || ct0 >= bt0;
+  const c0 = c[K_TS] ? Date.parse(c[K_TS]) : NaN, b0 = b[K_TS] ? Date.parse(b[K_TS]) : NaN;
+  return !FIN(c0) || !FIN(b0) || c0 >= b0;
 };
-const useCached =
-  !!cachedSnap && (!boot || (cachedSnap.savedAt > (boot.bootTs ?? 0) && snapNewer(cachedSnap.data, boot)));
+const useCached = !!cachedSnap && (!boot || (cachedSnap.savedAt > (boot.bootTs ?? 0) && snapNewer(cachedSnap.data, boot)));
 const initSnap: PanelSnapshot | null = useCached ? cachedSnap.data : boot;
 
 let hostLoc: string | null = null;
 const resL = (sl: unknown, bl: unknown): PanelLang =>
-  resolvePanelLang({
-    saved: storeL(),
-    settingsLang: sl,
-    hostLocale: hostLoc,
-    navLang: typeof navigator < "u" ? navigator.language : null,
-    bootLocale: bl,
-  });
+  resolvePanelLang({ saved: storeL(), settingsLang: sl, hostLocale: hostLoc, navLang: typeof navigator < "u" ? navigator.language : null, bootLocale: bl });
 
-let lang: PanelLang = resL(initSnap?.settings?.lang, initSnap?.locale);
+let lang: PanelLang = resL(initSnap?.[K_SETT]?.lang, initSnap?.locale);
 let I: Record<string, string> = lang === "zh-CN" ? I18N.zh : I18N.en;
 docEl.lang = lang;
 
@@ -205,284 +84,231 @@ const tr = (k: string, v?: Record<string, string | number>): string => t(lang, k
 const mN = (id: string): string => I[MK[id] || "m0"];
 const pL = (s: number): string => (s ? (s < 0 ? I.b4 : fmtDur(s, lang)) : I.m0);
 
-const dismissedSet = new Set<string>(loadDismissedLocal());
+const rawD = lsJson(DKEY);
+const dismissedSet = new Set<string>(ARR(rawD) ? rawD.filter((x): x is string => typeof x === "string" && !!x) : []);
 const mergeDismissed = (s?: SettingsState | null): void => {
-  const arr = s?.dismissedConfirms ?? s?.dismissed_confirms;
-  if (!Array.isArray(arr)) return;
-  let changed = false;
-  for (const k of arr) {
-    if (typeof k === "string" && k && !dismissedSet.has(k)) {
-      dismissedSet.add(k);
-      changed = true;
-    }
-  }
-  if (changed) saveDismissedLocal([...dismissedSet]);
+  const arr = s?.[K_DC] ?? s?.dismissed_confirms;
+  if (!ARR(arr)) return;
+  let ch = 0;
+  for (const k of arr) if (typeof k === "string" && k && !dismissedSet.has(k)) { dismissedSet.add(k); ch = 1; }
+  if (ch) lsJson(DKEY, [...dismissedSet]);
 };
-mergeDismissed(initSnap?.settings);
+mergeDismissed(initSnap?.[K_SETT]);
 
-let cur: PanelSnapshot | null = initSnap;
-let conf: PanelSnapshot | null = initSnap;
-let hash = initSnap?.hash || "";
-let loading = !initSnap;
-let first = !initSnap || useCached || !!boot?.stale;
-let syncing = false;
-let bSync = false;
-let locking = false;
-let optB: number | null = null;
-let fb: FeedbackState | null = null;
-let fbT: TimerId = null;
-let netM: PollerMetrics | null = null;
-let envK = "";
-let pend: Partial<SettingsState> | null = null;
-let inF = false;
-let gen = 0;
-let pollSeq = 0;
-let drag = false;
-let dragStartB = 20;
-let defr = false;
-let busyT: TimerId = null;
-let spin = false;
-let fails = 0;
-let off = false;
-let bnrX = false;
-let bnrE: ErrSpec | null = null;
-let canT = false;
-let autoW = true;
-let cfgO = false;
-let cfgT: TimerId = null;
-let cpT: TimerId = null;
-let cpOk = false;
-let emp: EmptyState | null = null;
-let rawS = "";
-let lastSL: string | null = initSnap?.settings?.lang ?? null;
-let activeConfirm: ConfirmSpec | null = null;
+let cur: PanelSnapshot | null = initSnap, conf: PanelSnapshot | null = initSnap, hash = initSnap?.hash || "";
+let loading = !initSnap, first = !initSnap || useCached || !!boot?.stale;
+let syncing = false, bSync = false, sleeping = false, locking = false, optB: number | null = null;
+let fb: FeedbackState | null = null, fbT: TimerId = null, netM: PollerMetrics | null = null, envK = "";
+let pend: Partial<SettingsState> | null = null, inF = false, gen = 0, pollSeq = 0;
+let drag = false, dragStartB = 20, defr = false, busyT: TimerId = null, spin = false, fails = 0, off = false;
+let bnrX = false, bnrE: ErrSpec | null = null, canT = false, autoW = true, cfgO = false;
+let cfgT: TimerId = null, cpT: TimerId = null, cpOk = false, emp: EmptyState | null = null, rawS = "";
+let lastSL: string | null = initSnap?.[K_SETT]?.lang ?? null, activeConfirm: ConfirmSpec | null = null;
+const parseTh = (v: unknown): ThemePreference => (v === "light" || v === "dark" ? v : "system");
+let themePref: ThemePreference = parseTh(initSnap?.[K_SETT]?.theme);
+let savedHT: "light" | "dark" = (initSnap?.[K_SETT]?.lastHostTheme ?? initSnap?.[K_SETT]?.last_host_theme) === "light" ? "light" : "dark", obsHT: "light" | "dark" | null = null;
+let themeLocked = false;
 
-const num = (v: unknown, d = 0): number => (v != null && Number.isFinite(+v) ? +v : d);
+const num = (v: unknown, d = 0): number => (v != null && FIN(+v) ? +v : d), fx = (v: unknown, n = 1): string => num(v).toFixed(n);
 const qa = (s: string): NodeListOf<HTMLElement> | never[] => root?.querySelectorAll?.<HTMLElement>(s) || [];
 const q1 = (s: string): HTMLElement | null => root?.querySelector?.<HTMLElement>(s) || null;
-const ga = (e: Element | null | undefined, k: string): string | null => e?.getAttribute?.(k) ?? null;
+const ga = (e: Element | null | undefined, k: string): string | null => e?.[K_GA]?.(k) ?? null;
 const sa = (e: Element | null | undefined, k: string, v: string | number | boolean): void => {
   const s = "" + v;
-  if (e && e.getAttribute(k) !== s) e.setAttribute(k, s);
+  if (e && e[K_GA](k) !== s) e[K_SA](k, s);
 };
 const da = (e: Element | null | undefined, k: string): string | null => ga(e, "data-" + k);
 const sda = (e: Element | null | undefined, k: string, v: string | number | boolean): void => sa(e, "data-" + k, v);
 
-const app = App(
-  { name: "Clam Guard", version: ga(doc.querySelector?.('meta[name="app-version"]'), "content") || "1.6.0" },
-  {}
-);
+const app = App({ name: "Clam Guard", version: ga(doc.querySelector?.('meta[name="app-version"]'), "content") || "1.6.0" }, {});
 
 const tx = (e: string | Element | null, v: unknown): void => {
-  const el = typeof e === "string" ? $(e) : e;
-  const s = "" + (v ?? "");
-  if (el && el.textContent !== s) el.textContent = s;
+  const el = typeof e === "string" ? $(e) : e, s = "" + (v ?? "");
+  if (el && el[K_TC] !== s) el[K_TC] = s;
 };
 const vis = (e: string | HTMLElement | null, on: unknown): void => {
   const el = typeof e === "string" ? $(e) : e;
-  if (el && el.hidden !== !on) el.hidden = !on;
+  if (el && el[K_HID] !== !on) el[K_HID] = !on;
 };
-const dis = (id: string, v: boolean): void => {
-  const e = $(id) as HTMLButtonElement | null;
-  if (e) e.disabled = v;
-};
-const on = (o: EventTarget | null | undefined, ev: string, fn: (e: never) => void): void => {
-  o?.addEventListener(ev, fn as EventListener);
-};
-const NOOP = (): void => {};
-const gOff = (d: PanelSnapshot | null | undefined): boolean => d?.settings?.guardEnabled === false;
-const hasD = (d: PanelSnapshot | null | undefined): boolean => !!(d?.display?.available || d?.lidState === "closed");
+const vtx = (id: string, s: string): void => { vis(id, s); if (s) tx(id, s); };
+const dis = (id: string, v: boolean): void => { const e = $(id) as HTMLButtonElement | null; if (e) e[K_DIS] = v; };
+const on = (o: EventTarget | null | undefined, ev: string, fn: (e: never) => void): void => { o?.[K_ON]?.(ev, fn as EventListener); };
+const gOff = (d: PanelSnapshot | null | undefined): boolean => d?.[K_SETT]?.[K_GE] === false;
+const hasD = (d: PanelSnapshot | null | undefined): boolean => !!(d?.[K_DISP]?.available || d?.[K_LID] === "closed");
 const cS = (e: Event, s: string): HTMLElement | null => (e.target as Element | null)?.closest?.<HTMLElement>(s) ?? null;
 
 const fmtT = (iso?: string): string => {
   if (!iso) return "-";
   const d = new Date(iso);
-  return d.getTime() === d.getTime() ? d.toTimeString().slice(0, 8) : iso;
+  return FIN(d.getTime()) ? d.toTimeString().slice(0, 8) : iso;
 };
-const lidS = (l?: string): string => I[(l === "closed" || l === "open" ? { closed: "r4", open: "r5" }[l] : "r2")];
+const lidS = (l?: string): string => I[l === "closed" ? "r4" : l === "open" ? "r5" : "r2"];
 const pwrS = (p?: string, pct?: number | null): string => {
   const k = p === "battery" ? "r6" : p === "ac" ? "r7" : "";
   return k ? I[k] + (pct != null ? ` ${pct}%` : "") : I.r2;
 };
-
 const thI = (d: PanelSnapshot | null | undefined): readonly [string, BadgeKind] => formatThermalDisplay(d, lang);
 
 const GR: Record<string, readonly [string, BadgeKind, number?]> = {
-  paused: ["g0", "wn", 1],
-  protecting: ["g1", "ok"],
-  thermal_cap: ["g2", "wn"],
-  armed: ["g3", "ok"],
+  paused: ["g0", "wn", 1], protecting: ["g1", "ok"], thermal_cap: ["g2", "wn"], armed: ["g3", "ok"],
 };
 const grH = (d: PanelSnapshot | null | undefined): readonly [string, BadgeKind, boolean] => {
-  const key = gOff(d) ? "paused" : d?.guardStatus || "idle";
-  const r: readonly [string, BadgeKind, number?] = GR[key] || ["g4", "t3"];
+  const r: readonly [string, BadgeKind, number?] = GR[gOff(d) ? "paused" : d?.[K_GS] || "idle"] || ["g4", "t3"];
   return [I[r[0]], r[1], !!r[2]];
 };
 
-const effB = (d: PanelSnapshot | null | undefined): number | null =>
-  optB !== null
-    ? optB
-    : !d?.display
-      ? null
-      : d.lidState === "closed" || d.display.asleep
-        ? d.display.savedPercent ?? d.display.percent ?? 20
-        : d.display.percent ?? d.display.savedPercent ?? null;
+const effB = (d: PanelSnapshot | null | undefined): number | null => {
+  const ds = d?.[K_DISP];
+  return optB !== null ? optB : !ds ? null : d[K_LID] === "closed" || ds[K_ASL] ? ds.savedPercent ?? ds.percent ?? 20 : ds.percent ?? ds.savedPercent ?? null;
+};
 
+const paintCfm = (s = activeConfirm): void => {
+  if (s) for (const [id, k] of [["cfm-t", s[1]], ["cfm-b", s[2]], ["cfm-rem", "q0"], ["cfm-no", "q1"], ["cfm-ok", "q2"]] as const) tx(id, I[k]);
+};
 function openConfirm(spec: ConfirmSpec): void {
-  if (dismissedSet.has(spec.key)) {
-    spec.onConfirm(null);
-    return;
-  }
+  if (dismissedSet.has(spec[0])) return spec[3](null);
   activeConfirm = spec;
   const chk = $("cfm-chk") as HTMLInputElement | null;
   if (chk) chk.checked = false;
-  tx("cfm-t", I[spec.titleKey]);
-  tx("cfm-b", I[spec.bodyKey]);
-  tx("cfm-rem", I.q0);
-  tx("cfm-no", I.q1);
-  tx("cfm-ok", I.q2);
-  vis("cfm-ov", 1);
-  $("cfm-ok")?.focus?.();
+  paintCfm(spec); vis("cfm-ov", 1); $("cfm-ok")?.focus?.();
 }
 
 function closeConfirm(accepted: boolean): void {
   const spec = activeConfirm;
-  activeConfirm = null;
-  vis("cfm-ov", 0);
+  activeConfirm = null; vis("cfm-ov", 0);
   if (!spec) return;
-  if (!accepted) {
-    spec.onCancel?.();
-    return;
-  }
-  const chk = $("cfm-chk") as HTMLInputElement | null;
+  if (!accepted) return spec[4]?.();
   let nextList: string[] | null = null;
-  if (chk?.checked) {
-    dismissedSet.add(spec.key);
+  if (($("cfm-chk") as HTMLInputElement | null)?.checked) {
+    dismissedSet.add(spec[0]);
     nextList = [...dismissedSet];
-    saveDismissedLocal(nextList);
+    lsJson(DKEY, nextList);
   }
-  spec.onConfirm(nextList);
+  spec[3](nextList);
 }
 
 function mount(): void {
   const bootEl = $("boot-shell") || q1(".boot-frame");
-  if (bootEl && "remove" in bootEl && typeof bootEl.remove === "function") bootEl.remove();
-  else vis(bootEl, 0);
-  if (!doc.createElement) return;
+  bootEl && typeof bootEl.remove === "function" ? bootEl.remove() : vis(bootEl, 0);
+  if (!doc[K_CE]) return;
   const mk = <K extends keyof HTMLElementTagNameMap>(t: K, c?: string | 0, id?: string): HTMLElementTagNameMap[K] =>
-    Object.assign(doc.createElement(t), c ? { className: c } : {}, id ? { id } : {});
-  const bt = (r: string, a: string, v: string | number, x?: string): HTMLButtonElement => {
-    const b = mk("button");
-    b.type = "button";
-    sa(b, "role", r);
-    sda(b, a, v);
-    if (x) b.textContent = x;
-    return b;
+    Object.assign(doc[K_CE](t), c ? { className: c } : {}, id ? { id } : {});
+  const bt = (r: string, a: string, v: string | number): HTMLButtonElement => {
+    const b = mk("button"); b.type = "button"; sa(b, "role", r); sda(b, a, v); return b;
   };
-  const rails: ReadonlyArray<readonly [string, readonly (string | number)[], string]> = [
-    ["prs-grp", PR, "br"],
-    ["mode-rail", MD, "m"],
-    ["ac-grp", AC_VALS, "ac"],
-    ["tc-grp", TC_VALS, "tc"],
-  ];
-  for (const [id, arr, a] of rails) {
+  type Kid = Spec | Node | string;
+  type Spec = readonly [string, (string | 0)?, ...Kid[]];
+  const nd = ([tag, at, ...kids]: Spec): HTMLElement => {
+    let id = "";
+    const [t0, ...cls] = tag.replace(/#([^.#]+)/, (_, m: string) => ((id = m), "")).split(".");
+    const tn = t0 === "!" ? "button" : t0 === "s" ? "span" : t0 || "div";
+    const e = mk(tn as "div", cls.join(" ") || 0, id);
+    if (tn === "button") (e as unknown as HTMLButtonElement).type = "button";
+    if (at) for (const kv of at.split(";")) {
+      const i = kv.indexOf("="), k = i > 0 ? kv.slice(0, i) : kv, v = i > 0 ? kv.slice(i + 1) : "";
+      k === "t" ? (e[K_TC] = v) : k === "h" ? (e[K_HID] = true) : k === "r" ? sa(e, "role", "radiogroup") : k === "a" ? sda(e, k, v) : sa(e, k, v);
+    }
+    for (const c of kids) e[K_AP](typeof c === "string" ? (c[0] === " " ? doc.createTextNode(c) : nd([c])) : ARR(c) ? nd(c as Spec) : (c as Node));
+    return e;
+  };
+  const svgI = (d: string, ex?: readonly [string, string], cls?: string): SVGSVGElement => {
+    const cns = <T extends "svg" | "path" | "circle" | "rect">(t: T) => doc.createElementNS("http://www.w3.org/2000/svg", t), s = cns("svg");
+    if (cls) sa(s, "class", cls);
+    sa(s, "viewBox", "0 0 16 16");
+    const add = (tg: "path" | "circle" | "rect", at: string): void => {
+      const p = cns(tg);
+      for (const kv of at.split(";")) { const j = kv.indexOf("="); sa(p, kv.slice(0, j), kv.slice(j + 1)); }
+      s[K_AP](p);
+    };
+    if (ex) add(ex[0] as "circle" | "rect", ex[1]);
+    if (d) add("path", `d=${d}`);
+    return s;
+  };
+  const ap = (id: string, ...specs: Kid[]): void => {
+    const p = $(id);
+    if (p?.[K_AP]) for (const sp of specs) p[K_AP](typeof sp === "string" ? nd([sp]) : ARR(sp) ? nd(sp as Spec) : (sp as Node));
+  };
+  const rw = (...c: Kid[]): Spec => [".r", 0, ...c], r1 = (...c: Kid[]): Spec => [".r.bt1", 0, ...c], rh = (id: string, ex?: Kid): Spec => rw([".f.lb.m0", 0, `s#${id}.el`], ex || "s"), bs = (id: string, cl: string, at: string): Spec => [`!.${cl}#${id}`, at];
+  if (!$("h-lid")) {
+    ap("bnr", "s#bnr-t.el", [".f.g6", 0, bs("bnr-det", "b.s", "a=bnr-det;h"), bs("bnr-act", "b.s", "a=bnr-retry;h"), bs("bnr-x", "b.x", "a=bnr-dismiss;t=×")]);
+    ap("cfg-drawer", rw([".f.lb", 0, "s#ch", ["s#co.bg", "data-k=ok;h"]], bs("cx", "b.x", "a=cx;t=×")), ["#ce.bn", "data-k=wn;h", "s#cet"], "#cr.c.bt1.g8", [".r.co.m", 0, ["s.mn.el", 0, "s#cf", " ", "s#cp"], bs("cb", "b.s", "a=cp")]);
+    const tiles = [["k0", "h-lid-d", "h-lid", "m.el", "h-lid-s"], ["k1", "h-scr-d", "h-scr", "m.el", "h-scr-s"], ["k2", "h-thm-d", "h-thm", "m.mn.el", "h-fan-s"], ["k3", "h-pwr-d", "h-pwr", "m.el", "h-pwr-s", 1]] as const;
+    ap("hero-c", [".hg", 0, ...tiles.map(([k, d, v, sc, sub, bat]): Spec => {
+      const ch: Kid[] = [`#${k}.kl`, [".hv", 0, `s#${d}`, [`s#${v}${bat ? ".mn" : ""}`, "t=-"]]];
+      if (bat) ch.push(["#hbb.mb", "h", "#hbf.mf"]);
+      ch.push([`#${sub}.${sc}`, "h"]);
+      return ["", 0, ...ch];
+    })]);
+    ap("c1", rh("k7", ["s#mb.bg", "h"]), "#m-sum.m2.el", ["#mode-rail.sr", "r", ".th"], ["#ac-row.r.bt1", 0, "s#ac-lbl.m2", ["#ac-grp.ss.sg.sg2", "r"]], r1("s#k8.m2", [".f.g4", 0, bs("jd", "b.i.ns", "data-js=-1;t=−"), "s#sv.sv.mn", bs("ji", "b.i.ns", "data-js=1;t=+"), bs("ar", "b.s", "a=jauto")]));
+    ap("sleep-btn", svgI("M12.5 9.8A5 5 0 0 1 6.2 3.5a5 5 0 1 0 6.3 6.3Z"), "s#ks");
+    ap("lock-btn", svgI("M5.5 7.5V5a2.5 2.5 0 0 1 5 0v2.5", ["rect", "x=3;y=7.5;width=10;height=6.5;rx=1.5"]), "s#k6");
+    const c2 = $("c2"), c2f = $("c2f");
+    if (c2) for (const sp of [
+      rw([".f.lb.m0", 0, "s#k4.el", ["s#bt.bg", "h"]], ["s#bv.hn.mn", "t=-"]),
+      [".f.g6", 0, ["!.b.i.ns", "data-bs=-5;aria-label=-5%;t=−"], [`#${K_BT}.ns`, "role=slider;aria-labelledby=k4;tabindex=0;aria-valuemin=0;aria-valuemax=100", [".pr", 0, ".pf"], ".ph"], ["!.b.i.ns", "data-bs=5;aria-label=+5%;t=+"]],
+      ["#prs-grp.ps", "r"], ["#bc.m", "h"], ["s#scr-foot.m.el", "h"],
+    ] as Spec[]) c2.insertBefore(nd(sp), c2f);
+    ap("guard-card", rh("k5", ["s#h-grd.bg", "t=-"]), "#gs.m2.el", [".act2", 0, bs("guard-btn", "b.ns", "a=guard"), ["!.b.ns#las-btn", "a=las", "s.cd", "s#las-lbl"]], [".c.bt1.g4", 0, "s#tc-lbl.m2", ["#tc-grp.ss.sg", "r;style=--n:4"]], r1("s#int-lbl.m.el", bs("int-btn", "b.s.ns", "a=cfg")));
+    ap("fan-card", rw([".f.lb.m0", 0, svgI("M8 8c0-3 2.5-4 3-2s-1 2-3 2m0 0c3 0 4 2.5 2 3s-2-1-2-3m0 0c0 3-2.5 4-3 2s1-2 3-2m0 0c-3 0-4-2.5-2-3s2 1 2 3", ["circle", "cx=8;cy=8;r=1.3"], "fg"), "s#k9", ["s#frpm.fr.mn.el", "t=-"]], "s#fth.bg"), ["#frow2.r.bt1", 0, [".f.g8.m0", 0, "s#ka.kl", ["s#fctrl.el", "t=-"]], "s#fown.bg"], "#fcap.m");
+    ap("diag-tray", ["summary.r.ns", 0, ["s.f.g8.m0", 0, "s#kb.st", "s#tp.pv.m.el.mn"], svgI("m6 12 4-4-4-4", undefined, "ci")], [".tb", 0, [".tp", 0, [".c", 0, "#kc.kl", [".cv.mn", 0, ["s#dmu", "t=-"], "s#dmt.m2"], [".mb", 0, "#dmf.mf"], "#dc.m2"], [".c", 0, "#kd.kl", ["#dld.cv.mn", "t=-"], "#dsp.m2.mn", "#ds.m2", "#dlm.m2"]], [".c.tc", 0, "#de.ev"], ["footer.r.co.m", 0, ["s#dh.mn.el", 0, "s#dhi", " · ", "s#ht"], "s#ft.mn"]]);
+    ap("cfm-ov", [".c.card.cfm", "role=dialog;aria-modal=true;aria-labelledby=cfm-t", "#cfm-t.lb", "#cfm-b.m2", ["label.f.g6.ns.m2.ck", 0, ["input#cfm-chk", "type=checkbox"], "s#cfm-rem"], [".f.g6.cfma", 0, bs("cfm-no", "b", "a=cfm-no"), bs("cfm-ok", "b.cta", "a=cfm-ok")]]);
+    ap("emp", [".em.ee", 0, svgI("M3 4.5h10v6H3zM1.5 12.5h13"), "s.dt"], "#emp-msg.m2", [".f.g6", 0, bs("emp-btn", "b.cta", "a=refresh;h"), bs("emp-det", "b.s", "a=emp-det;h")]);
+  }
+  for (const [id, arr, a] of [["prs-grp", PR, "br"], ["mode-rail", MD, "m"], ["ac-grp", AC_VALS, "ac"], ["tc-grp", TC_VALS, "tc"]] as const) {
     const h = $(id);
-    if (h?.appendChild) for (const v of arr) h.appendChild(bt("radio", a, v));
+    if (h?.[K_AP]) for (const v of arr) h[K_AP](bt("radio", a, v));
   }
   const cr = $("cr");
-  if (cr?.appendChild) {
+  if (cr?.[K_AP]) {
     for (const [lk, a, vals] of CFG) {
-      const row = mk("div", "r");
-      row.appendChild(mk("span", 0, "cl-" + lk));
-      const g = mk("div", "ss", a);
-      sa(g, "role", "radiogroup");
-      for (const v of vals) g.appendChild(bt("radio", a, v));
-      row.appendChild(g);
-      cr.appendChild(row);
+      const row = mk("div", "c g4"), g = mk("div", "ss sg", a);
+      row[K_AP](mk("span", "m2", "cl-" + lk));
+      sa(g, "role", "radiogroup"); sa(g, K_STY, `--n:${vals.length}`);
+      for (const v of vals) g[K_AP](bt("radio", a, v));
+      row[K_AP](g); cr[K_AP](row);
     }
   }
 }
 
 const exErr = (e: unknown, fk: string): ErrSpec => {
-  const errObj = e && typeof e === "object" ? (e as Partial<RpcError>) : null;
-  const k = errObj?.errorKind;
-  const raw = errObj?.errorDetail || errObj?.message || "" + (e || "");
-  return k && KK[k] ? { key: KK[k], raw } : errObj?.isBridge ? { br: raw, raw } : { key: fk, raw };
+  const o = e && typeof e === "object" ? (e as Partial<RpcError>) : null, k = o?.errorKind, raw = o?.errorDetail || o?.message || "" + (e || "");
+  return k && KK[k] ? [KK[k], "", raw] : o?.isBridge ? ["", raw, raw] : [fk, "", raw];
 };
-const errT = (sp?: ErrSpec | null): string => (sp?.br ? mapBridgeError(sp.br, lang) : tr(sp?.key || "u4", sp?.vars));
+const errT = (sp?: ErrSpec | null): string => (sp?.[1] ? mapBridgeError(sp[1], lang) : tr(sp?.[0] || "u4", sp?.[3]));
 const pRaw = (): void => {
-  const s =
-    rawS === "fb"
-      ? fb?.k === "er"
-        ? fb.spec?.raw
-        : ""
-      : rawS === "bnr"
-        ? bnrE?.raw
-        : rawS === "emp"
-          ? emp?.sp?.raw
-          : "";
+  const s = rawS === "fb" ? (fb?.[0] === "er" ? fb[1]?.[2] : "") : rawS === "bnr" ? bnrE?.[2] : rawS === "emp" ? emp?.[0]?.[2] : "";
   if (!s) rawS = "";
-  vis("raw", s);
-  if (s) tx("raw", s);
+  vtx("raw", s || "");
 };
-const det = (id: string, has: unknown, k: string): void => {
-  vis(id, has);
-  if (has) tx(id, rawS === k ? I.x2 : I.kb);
-};
-const setFb = (k: "ok" | "er", spec: ErrSpec, retry: (() => void) | null = null): void => {
-  fb = { k, spec, retry };
+const det = (id: string, has: unknown, k: string): void => { vis(id, has); if (has) tx(id, rawS === k ? I.x2 : I.kb); };
+const setFb = (k: "ok" | "er", sp: ErrSpec, retry: (() => void) | null = null): void => {
+  fb = [k, sp, retry];
   if (rawS === "fb") rawS = "";
   ct(fbT);
-  if (k === "ok") {
-    fbT = st(() => {
-      fb = null;
-      patchFb();
-    }, 2400);
-  }
+  if (k === "ok") fbT = st(() => { fb = null; patchFb(); }, 2400);
   patchFb();
 };
-const setOk = (key: string, vars?: Record<string, string | number>): void => setFb("ok", { key, vars });
+const setOk = (key: string, vars?: Record<string, string | number>): void => setFb("ok", [key, "", "", vars]);
 const setErr = (e: unknown, fk: string, r?: () => void): void => setFb("er", exErr(e, fk), r ?? null);
 
 function patchFb(): void {
   const p = $("fb-p");
   if (!p) return;
   if (syncing || bSync) {
-    vis(p, 1);
-    sda(p, "k", "ac");
-    vis("fb-d", 1);
-    tx("fb-t", I.s0);
-    vis("fb-det", 0);
-    vis("fb-r", 0);
+    vis(p, 1); sda(p, "k", "ac"); vis("fb-d", 1); tx("fb-t", I.s0); vis("fb-det", 0); vis("fb-r", 0);
   } else if (fb) {
-    const er = fb.k === "er";
-    vis(p, 1);
-    sda(p, "k", fb.k);
-    vis("fb-d", 0);
-    tx("fb-t", er ? errT(fb.spec) : `✓ ${tr(fb.spec.key || "s1", fb.spec.vars)}`);
-    det("fb-det", er && fb.spec?.raw, "fb");
-    vis("fb-r", er && fb.retry);
-    if (er && fb.retry) tx("fb-r", I.r0);
-  } else {
-    vis(p, 0);
-  }
+    const [fk, sp, rt] = fb, er = fk === "er";
+    vis(p, 1); sda(p, "k", fk); vis("fb-d", 0);
+    tx("fb-t", er ? errT(sp) : `✓ ${tr(sp[0] || "s1", sp[3])}`);
+    det("fb-det", er && sp[2], "fb"); vis("fb-r", er && rt);
+    if (er && rt) tx("fb-r", I.r0);
+  } else vis(p, 0);
   pRaw();
 }
 
 function patchDot(d: PanelSnapshot | null = cur): void {
-  const p = d?.policy?.profile || "normal";
-  const thK = d ? thI(d)[1] : "ok";
-  const grP = d ? grH(d)[2] : false;
-  const hd = $("hd");
-  sda(
-    hd,
-    "st",
-    off || bnrE || p === "strict" || thK === "er" || d?.degraded
-      ? "err"
-      : grP || p === "utility" || p === "eco" || thK === "wn"
-        ? "wait"
-        : "run"
-  );
+  const p = d?.[K_POL]?.profile || "normal", thK = d ? thI(d)[1] : "ok", grP = d ? grH(d)[2] : false, hd = $("hd");
+  sda(hd, "st", off || bnrE || p === "strict" || thK === "er" || d?.degraded ? "err" : grP || p === "utility" || p === "eco" || thK === "wn" ? "wait" : "run");
   if (hd) hd.title = d?.degraded ? I.x0 : "";
 }
 
@@ -490,455 +316,237 @@ function patchBnr(): void {
   const b = $("bnr");
   if (!b) return;
   if ((bnrE || off) && !bnrX) {
-    const net = netM || poller.getMetrics();
-    const s = M.max(1, M.round((net.currentIntervalMs || 5e3) / 1e3));
-    vis(b, 1);
-    sda(b, "k", bnrE ? "er" : "wn");
+    const net = netM || poller.getMetrics(), s = M.max(1, M.round((net.currentIntervalMs || 5e3) / 1e3));
+    vis(b, 1); sda(b, "k", bnrE ? "er" : "wn");
     tx("bnr-t", bnrE ? errT(bnrE) : `${I.b0} · ${canT && net.enabled ? tr("b1", { dur: fmtDur(s, lang) }) : I.b2}`);
-    det("bnr-det", bnrE?.raw, "bnr");
-    vis("bnr-act", 1);
-    tx("bnr-act", I.r0);
+    det("bnr-det", bnrE?.[2], "bnr"); vis("bnr-act", 1); tx("bnr-act", I.r0);
   } else {
-    vis(b, 0);
-    if (rawS === "bnr") rawS = "";
+    vis(b, 0); if (rawS === "bnr") rawS = "";
   }
   pRaw();
 }
 
 const onOk = (): void => {
   const w = off || bnrE;
-  fails = 0;
-  off = bnrX = first = false;
-  bnrE = null;
+  fails = 0; off = bnrX = first = false; bnrE = null;
   if (rawS === "bnr") rawS = "";
-  patchDot();
-  patchBnr();
-  if (w) setOk("s2");
+  patchDot(); patchBnr(); if (w) setOk("s2");
 };
-
 const onFail = (r: string): void => {
   first = false;
-  if (r === "poll" && ++fails >= 3) {
-    off = true;
-    bnrX = false;
-  }
-  patchDot();
-  patchBnr();
+  if (r === "poll" && ++fails >= 3) { off = true; bnrX = false; }
+  patchDot(); patchBnr();
 };
 
 function syncSnap(p: PanelSnapshot): void {
-  const s = p?.settings;
+  const s = p?.[K_SETT];
   if (!s) return;
   mergeDismissed(s);
-  poller.setIntervals({ fgSec: s.pollIntervalSec || 0, bgSec: s.bgPollIntervalSec || 0 });
+  poller.setIntervals({ fgSec: s[K_PIS] || 0, bgSec: s[K_BPIS] || 0 });
+  const lht = s.lastHostTheme ?? s.last_host_theme;
+  if (lht === "light" || lht === "dark") savedHT = lht;
+  if (!themeLocked && s.theme) {
+    const nt = parseTh(s.theme);
+    if (nt !== themePref) { themePref = nt; app.setThemePreference?.(nt); }
+  }
   const nl = s.lang ?? null;
   if (nl !== lastSL) {
-    lastSL = nl;
-    storeL(nl);
+    lastSL = nl; storeL(nl);
     const r = resL(nl, p.locale);
-    if (r !== lang) {
-      lang = r;
-      patchI18n();
-    }
+    if (r !== lang) { lang = r; patchI18n(); }
   }
 }
 
 function applyData(p: PanelSnapshot | null | undefined): void {
   if (!p || typeof p !== "object") return;
   if (p.hash) hash = p.hash;
-  if (p.unchanged) {
-    const t0 = p.timestamp;
+  if (p[K_UCH]) {
+    const t0 = p[K_TS];
     if (cur && t0) {
-      cur = { ...cur, timestamp: t0 };
-      if (conf) {
-        conf = { ...conf, timestamp: t0 };
-        saveSnap(conf);
-      }
+      cur = { ...cur, [K_TS]: t0 };
+      if (conf) { conf = { ...conf, [K_TS]: t0 }; saveSnap(conf); }
     }
     return;
   }
   conf = p;
-  cur = syncing && cur?.settings ? computeOptimisticState(p, cur.settings) : p;
-  syncSnap(p);
-  saveSnap(p);
+  cur = syncing && cur?.[K_SETT] ? computeOptimisticState(p, cur[K_SETT]) : p;
+  syncSnap(p); saveSnap(p);
 }
 
 function renderEmp(): void {
   if (!emp) return;
-  vis("boot-shell", 0);
-  vis("shell", 0);
-  vis("emp", 1);
-  tx("emp-msg", emp.sp ? errT(emp.sp) : I[emp.k || "r1"]);
-  vis("emp-btn", emp.r);
-  if (emp.r) tx("emp-btn", I.r0);
-  det("emp-det", emp.sp?.raw, "emp");
-  pRaw();
+  vis("boot-shell", 0); vis("shell", 0); vis("emp", 1);
+  tx("emp-msg", emp[0] ? errT(emp[0]) : I[emp[1] || "r1"]);
+  vis("emp-btn", emp[2]); if (emp[2]) tx("emp-btn", I.r0);
+  det("emp-det", emp[0]?.[2], "emp"); pRaw();
 }
-const showEmpty = (s: EmptyState): void => {
-  emp = s;
-  if (rawS === "emp") rawS = "";
-  renderEmp();
-};
+const showEmpty = (s: EmptyState): void => { emp = s; if (rawS === "emp") rawS = ""; renderEmp(); };
 
 function patchI18n(): void {
   docEl.lang = lang;
   I = lang === "zh-CN" ? I18N.zh : I18N.en;
-  for (const id of "k0,k1,k2,k3,k4,k5,k6,k7,k8,ar,k9,ka,kb,kc,kd".split(",")) tx(id, I[id]);
-  tx("ac-lbl", I.c3);
-  tx("tc-lbl", I.c4);
-  tx("int-btn", I.a2);
-  tx("ch", I.a2);
-  tx("cf", I.c9);
-  tx("cet", I.cc);
+  for (const id of "k0,k1,k2,k3,k4,k5,k6,ks,k7,k8,ar,k9,ka,kb,kc,kd".split(",")) tx(id, I[id]);
+  for (const [id, k] of [["ac-lbl", "c3"], ["tc-lbl", "c4"], ["las-lbl", "kl2"], ["int-btn", "a2"], ["ch", "a2"], ["cf", "c9"], ["cet", "cc"]] as const) tx(id, I[k]);
   tx("cb", cpOk ? `✓ ${I.cb}` : I.ca);
   for (const [lk] of CFG) tx("cl-" + lk, I[lk]);
-  for (const p of "#auto-chip:a0,#lang-grp:a1,#cfg-btn:a2,#lock-btn:k6,#refresh-btn:a4,#bnr-x:a5,#cx:a5,#jd:a6,#ji:a7".split(",")) {
+  for (const p of "auto-chip:a0,lang-grp:a1,cfg-btn:a2,sleep-btn:ks,lock-btn:k6,las-btn:kl2,refresh-btn:a4,bnr-x:a5,cx:a5,jd:a6,ji:a7".split(",")) {
     const [s, k] = p.split(":");
-    sa(q1(s), "aria-label", I[k]);
+    sa($(s), "aria-label", I[k]);
   }
-  for (const b of qa("[data-br]")) {
-    const v = +(da(b, "br") ?? 0);
-    tx(b, v === 0 ? I.b8 : `${v}%`);
+  for (const b of qa("button")) {
+    let v = da(b, "br");
+    if (v !== null) { tx(b, +v === 0 ? I.b8 : `${+v}%`); continue; }
+    v = da(b, "m") || da(b, "ac");
+    if (v) { tx(b, mN(v)); continue; }
+    v = da(b, "tc");
+    if (v !== null) { tx(b, +v ? `${+v}%` : I.dk); continue; }
+    v = da(b, "pl") ?? da(b, "bg");
+    if (v !== null) { tx(b, pL(+v)); continue; }
+    v = da(b, "cl");
+    if (v) { tx(b, v === "auto" ? I.c2 : v === "en" ? "English" : "简体中文"); continue; }
+    v = da(b, "th");
+    if (v) { tx(b, v === "light" ? I.c5 : v === "dark" ? I.c6 : I.c1); continue; }
+    v = da(b, "lg");
+    if (v) sa(b, AP, v === lang);
   }
-  for (const b of qa("[data-m],[data-ac]")) tx(b, mN(da(b, "m") || da(b, "ac") || ""));
-  for (const b of qa("[data-tc]")) {
-    const v = +(da(b, "tc") ?? 0);
-    tx(b, v ? `${v}%` : I.dk);
-  }
-  for (const b of qa("[data-pl],[data-bg]")) tx(b, pL(+(da(b, "pl") ?? da(b, "bg") ?? 0)));
-  for (const b of qa("[data-cl]")) {
-    const v = da(b, "cl");
-    tx(b, v === "auto" ? I.c2 : v === "en" ? "English" : "简体中文");
-  }
-  for (const b of qa("[data-lg]")) sa(b, AP, da(b, "lg") === lang);
-  if (activeConfirm) {
-    tx("cfm-t", I[activeConfirm.titleKey]);
-    tx("cfm-b", I[activeConfirm.bodyKey]);
-    tx("cfm-rem", I.q0);
-    tx("cfm-no", I.q1);
-    tx("cfm-ok", I.q2);
-  }
+  paintCfm();
 }
 
+const grp = (a: string, val: string, en: boolean, ak = AC, onEl?: (b: HTMLElement, sel: boolean) => void): void => {
+  for (const b of qa(`[data-${a}]`)) {
+    const sel = da(b, a) === val;
+    (b as HTMLButtonElement)[K_DIS] = !en; sa(b, ak, sel); onEl?.(b, sel);
+  }
+};
 function patchChrome(): void {
-  const net = netM || poller.getMetrics();
-  const ts = cur?.timestamp;
-  const paused = !!(cur && (gOff(cur) || cur.guardStatus === "paused"));
-  const ch = $("auto-chip") as HTMLButtonElement | null;
-  const en = canT && net.enabled;
+  const net = netM || poller.getMetrics(), ts = cur?.[K_TS], paused = !!(cur && (gOff(cur) || cur[K_GS] === "paused")), ch = $("auto-chip") as HTMLButtonElement | null, en = canT && net.enabled;
   if (ts) tx("ht", fmtT(ts));
   tx("ft", net.pausedHidden ? I.b4 : net.inBackground ? I.b3 : "");
   if (ch) {
     const s = M.max(1, M.round((net.currentIntervalMs || 3e3) / 1e3));
-    ch.disabled = !canT;
-    sda(ch, "on", en);
-    sda(ch, "ps", paused);
-    sa(ch, AP, en);
+    ch[K_DIS] = !canT; sda(ch, "on", en); sda(ch, "ps", paused); sa(ch, AP, en);
     ch.title = ts ? tr("b5", { t: fmtT(ts) }) : "";
     tx($("auto-lbl") || ch.lastElementChild, en ? tr("b6", { dur: fmtDur(s, lang, 1) }) : I.b7);
   }
-  const locked = cur?.screenLocked === true || cur?.screen_locked === true;
-  dis("lock-btn", locking || !canT || locked);
-  tx("k6", locked ? I.r9 : I.k6);
-  sda($("lock-btn"), "locked", locked);
-  dis("refresh-btn", app.isConnected() && !canT);
-  sda($("refresh-btn"), "busy", spin);
-  sa($("cfg-btn"), "aria-expanded", cfgO);
-  sa($("int-btn"), "aria-expanded", cfgO);
-  vis("cfg-drawer", cfgO);
-  vis("swp", first && cur);
-  patchDot();
-  patchFb();
-  patchBnr();
+  const sd = describeSessionDisplay(cur, lang), asleep = sd.asleep === true, locked = sd.locked === true;
+  dis("sleep-btn", sleeping || !canT || asleep); tx("ks", asleep ? I.r3 : I.ks); sda($("sleep-btn"), "asleep", asleep);
+  dis("lock-btn", locking || !canT || locked); tx("k6", locked ? I.r9 : I.k6); sda($("lock-btn"), "locked", locked);
+  dis("refresh-btn", app.isConnected() && !canT); sda($("refresh-btn"), "busy", spin);
+  sa($("cfg-btn"), "aria-expanded", cfgO); sa($("int-btn"), "aria-expanded", cfgO);
+  vis("cfg-drawer", cfgO); vis("swp", first && cur); patchDot(); patchFb(); patchBnr();
 }
 
 function patchBright(pct: number, ok = true, sv = ok): void {
   tx("bv", sv ? `${pct}%` : "-");
-  const trk = $("bright-track");
-  if (trk) {
-    trk.style.setProperty("--pct", `${pct}%`);
-    sa(trk, "aria-valuenow", pct);
-    sa(trk, AD, !ok);
-    trk.tabIndex = ok ? 0 : -1;
-  }
-  for (const b of qa("[data-bs],[data-br]")) {
-    (b as HTMLButtonElement).disabled = !ok;
-    const v = da(b, "br");
-    if (v !== null) sa(b, AC, sv && +v === pct);
-  }
+  const trk = $(K_BT);
+  if (trk) { trk[K_STY].setProperty("--pct", `${pct}%`); sa(trk, "aria-valuenow", pct); sa(trk, AD, !ok); trk.tabIndex = ok ? 0 : -1; }
+  for (const b of qa("[data-bs],[data-br]")) { (b as HTMLButtonElement)[K_DIS] = !ok; const v = da(b, "br"); if (v !== null) sa(b, AC, sv && +v === pct); }
 }
 
 function patchEnv(d: PanelSnapshot, prof: string, het: boolean, nice: number): void {
   const el = $("de");
   if (!el) return;
-  const es = Object.entries(d.envVars || {});
-  const qos = prof === "normal" ? "" : I[prof === "utility" ? "p1" : het ? "p2" : "p3"];
+  const es = Object.entries(d.envVars || {}), qos = prof === "normal" ? "" : I[prof === "utility" ? "p1" : het ? "p2" : "p3"];
   const k = `${lang}|${prof}|${qos}|${nice}|${es.map((x) => x.join("=")).join(";")}`;
   if (k === envK) return;
   envK = k;
-  if (!el.replaceChildren || !doc.createElement) {
-    tx(el, I.p0);
-    return;
-  }
-  const mk = (p: string, v: string): HTMLSpanElement => {
-    const s = doc.createElement("span");
-    s.className = "et";
-    if (p) s.appendChild(doc.createTextNode(p));
-    const b = doc.createElement("strong");
-    b.textContent = "" + v;
-    s.appendChild(b);
+  if (!el.replaceChildren || !doc[K_CE]) return tx(el, I.p0);
+  const mk = (c: string, p: string, v?: string): HTMLSpanElement => {
+    const s = doc[K_CE]("span"); s.className = c;
+    if (v === undefined) s[K_TC] = p;
+    else { if (p) s[K_AP](doc.createTextNode(p)); const b = doc[K_CE]("strong"); b[K_TC] = v; s[K_AP](b); }
     return s;
   };
-  if (!es.length) {
-    const s = doc.createElement("span");
-    s.className = "m2";
-    s.textContent = I.p0;
-    el.replaceChildren(s);
-    return;
-  }
-  el.replaceChildren(
-    ...(qos ? [mk("", qos)] : []),
-    ...(nice > 0 ? [mk("", tr("p4", { n: nice }))] : []),
-    ...es.map(([x, v]) => mk(`${x}=`, v))
-  );
+  el.replaceChildren(...(es.length ? [...(qos ? [mk("et", "", qos)] : []), ...(nice > 0 ? [mk("et", "", tr("p4", { n: nice }))] : []), ...es.map(([x, v]) => mk("et", `${x}=`, "" + v))] : [mk("m2", I.p0)]));
 }
 
 const setBg = (id: string, text: string, k: BadgeKind = "in", tip = ""): void => {
   const e = $(id);
-  if (!e) return;
-  vis(e, text);
-  if (text) {
-    sda(e, "k", k);
-    tx(e, text);
-    e.title = tip;
-  }
+  if (e) { vis(e, text); if (text) { sda(e, "k", k); tx(e, text); e.title = tip; } }
 };
 
 function patchAll(d: PanelSnapshot | null): void {
   if (!d) return;
-  if (drag) {
-    defr = true;
-    return;
-  }
-  defr = false;
-  emp = null;
-  if (rawS === "emp") rawS = "";
-  vis("boot-shell", 0);
-  vis("shell", 1);
-  vis("emp", 0);
-  const {
-    policy: p = {},
-    settings: s = {},
-    display: disp = {},
-    host: h = {},
-    cpuTopology: ct0 = {},
-    lidState: lid,
-    powerSource: pwr,
-    batteryPct: bp0,
-  } = d;
-  const rm = h.memory || {};
-  const ov = s.modeOverride || "auto";
-  const prof = p.profile || "normal";
-  const pL0 = mN(prof);
-  const cl = lid === "closed";
-  const sp = d.paths?.settingsPath || "";
-  const dispOk = hasD(d);
-  const bV = effB(d) ?? 20;
-  const rest = disp.savedPercent ?? bV;
-  const [thL, thK] = thI(d);
-  const [grL, grK, grP] = grH(d);
-  const sd = describeSessionDisplay(d, lang);
-  const fi = describeFanState(d.fan, lang, grP);
+  if (drag) { defr = true; return; }
+  defr = false; emp = null; if (rawS === "emp") rawS = "";
+  vis("boot-shell", 0); vis("shell", 1); vis("emp", 0);
+  const p = d[K_POL] || {}, s = d[K_SETT] || {}, disp = d[K_DISP] || {}, h = d.host || {}, ct0 = d[K_CT] || {}, lid = d[K_LID], pwr = d.powerSource, bp0 = d.batteryPct;
+  const rm = h.memory || {}, ov = s.modeOverride || "auto", prof = p.profile || "normal", pL0 = mN(prof), cl = lid === "closed";
+  const sp = d.paths?.settingsPath || "", dispOk = hasD(d), bV = effB(d) ?? 20, rest = disp.savedPercent ?? bV;
+  const [thL, thK] = thI(d), [grL, grK, grP] = grH(d), sd = describeSessionDisplay(d, lang), fi = describeFanState(d.fan, lang, grP);
 
   patchDot(d);
-  const bp = clampPercent(bp0);
-  const bk: BadgeKind =
-    pwr === "ac" ? "ok" : pwr !== "battery" || bp0 == null ? "t3" : bp <= 20 ? "er" : bp <= 40 ? "wn" : "ok";
-  const scrK: BadgeKind = sd.locked ? "wn" : sd.asleep ? "in" : sd.asleep === false ? "ok" : "t3";
+  const bp = clampPercent(bp0), bk: BadgeKind = pwr === "ac" ? "ok" : pwr !== "battery" || bp0 == null ? "t3" : bp <= 20 ? "er" : bp <= 40 ? "wn" : "ok";
+  const scrK: BadgeKind = sd.locked || sd.zeroBacklight ? "wn" : sd[K_ASL] ? "in" : sd[K_ASL] === false ? "ok" : "t3";
   const sleepCfg = d.clamshellCausesSleep === "no" ? I.df : d.clamshellCausesSleep === "yes" ? I.dg : "";
   const lpmStr = `${I.dh}${lang === "zh-CN" ? "" : " "}${d.lowPowerMode == 1 ? I.di : d.lowPowerMode == 0 ? I.dj : "—"}`;
-  const fanSub = d.fan?.status === "fanless" ? I.f5 : fi.rpmText;
 
-  const heroRows: ReadonlyArray<readonly [string, BadgeKind, string]> = [
-    ["h-lid", lid === "open" ? "ok" : cl ? "ac" : "t3", lidS(lid)],
-    ["h-scr", scrK, sd.combined || I.r2],
-    ["h-thm", thK, thL],
-    ["h-pwr", bk, pwrS(pwr, bp0)],
-  ];
-  for (const [id, k, x] of heroRows) {
-    sda($(id + "-d"), "k", k);
-    tx(id, x);
+  for (const [id, k, x] of [["h-lid", lid === "open" ? "ok" : cl ? "ac" : "t3", lidS(lid)], ["h-scr", scrK, sd.combined || I.r2], ["h-thm", thK, thL], ["h-pwr", bk, pwrS(pwr, bp0)]] as const) {
+    sda($(id + "-d"), "k", k); tx(id, x);
   }
-  vis("h-lid-s", sleepCfg);
-  if (sleepCfg) tx("h-lid-s", sleepCfg);
-  const scrSub = dispOk ? (cl ? tr("s3", { n: rest }) : tr("s4", { n: bV })) : "";
-  vis("h-scr-s", scrSub);
-  if (scrSub) tx("h-scr-s", scrSub);
-  vis("h-fan-s", fanSub);
-  if (fanSub) tx("h-fan-s", fanSub);
-  vis("h-pwr-s", lpmStr);
-  tx("h-pwr-s", lpmStr);
+  vtx("h-lid-s", sleepCfg);
+  vtx("h-scr-s", dispOk ? tr(cl ? "s3" : "s4", { n: cl ? rest : bV }) : "");
+  vtx("h-fan-s", d.fan?.status === "fanless" ? I.f5 : fi.rpmText);
+  vtx("h-pwr-s", lpmStr);
   vis("hbb", bp0 != null);
-  const hbf = $("hbf");
-  if (hbf) {
-    sda(hbf, "k", bk);
-    hbf.style.width = `${bp}%`;
-  }
+  const hbf = $("hbf"); if (hbf) { sda(hbf, "k", bk); hbf[K_STY].width = `${bp}%`; }
 
-  const asl = sd.asleep ?? !!(disp.confirmedAsleep ?? disp.asleep);
+  const asl = sd[K_ASL] ?? !!(disp.confirmedAsleep ?? disp[K_ASL]), zb = !cl && !asl && sd[K_ASL] === false && dispOk && (optB !== null ? optB === 0 : sd.zeroBacklight);
   const rst = tr("d4", { n: rest });
-  setBg(
-    "bt",
-    cl ? I.d0 : asl ? I.r3 : sd.asleep === false && dispOk ? I.r8 : "",
-    cl ? "ac" : asl ? "in" : "ok"
-  );
+  setBg("bt", cl ? I.d0 : asl ? I.r3 : zb ? I.rb : sd[K_ASL] === false && dispOk ? I.r8 : "", cl ? "ac" : asl ? "in" : zb ? "wn" : "ok");
   patchBright(bV, canT && dispOk, dispOk);
-  const cap = !dispOk
-    ? I.d1
-    : cl
-      ? `${disp.internalOffline || asl ? I.d2 : I.d3} · ${rst}`
-      : asl
-        ? `${I.r3} · ${rst}`
-        : !gOff(d) && d.guardStatus === "thermal_cap"
-          ? I.d5
-          : "";
+  const cap = !dispOk ? I.d1 : cl ? `${disp.internalOffline || asl ? I.d2 : I.d3} · ${rst}` : asl ? `${I.r3} · ${rst}` : !gOff(d) && d[K_GS] === "thermal_cap" ? I.d5 : "";
   vis("bc", cap);
 
-  // Card 3: Guard state badge + explicit Enable/Disable Guard button + Thermal Cap + Check Interval
   setBg("h-grd", grL, grK);
-  const gOn = !gOff(d);
-  const gBtn = $("guard-btn") as HTMLButtonElement | null;
-  if (gBtn) {
-    gBtn.disabled = !canT;
-    sda(gBtn, "on", gOn);
-    sda(gBtn, "ps", grP);
-    sa(gBtn, AP, gOn);
-    tx(gBtn, gOn ? I.gd : I.ge);
-  }
-  const intText = `${I.c7}: ${pL(num(s.pollIntervalSec))} · ${I.c8}: ${pL(num(s.bgPollIntervalSec))}`;
-  tx("int-lbl", intText);
-  const tcVal = "" + num(s.thermalBrightCapPct);
-  for (const b of qa("[data-tc]")) {
-    (b as HTMLButtonElement).disabled = !canT;
-    sa(b, AC, da(b, "tc") === tcVal);
-  }
-
-  // Card 1: Build & Task Throttling
+  const gOn = !gOff(d), gBtn = $("guard-btn") as HTMLButtonElement | null;
+  if (gBtn) { gBtn[K_DIS] = !canT; sda(gBtn, "on", gOn); sda(gBtn, "ps", grP); sa(gBtn, AP, gOn); tx(gBtn, gOn ? I.gd : I.ge); }
+  const lasOn = (s[K_LAS] ?? s.lock_auto_sleep) !== false, lasBtn = $("las-btn") as HTMLButtonElement | null;
+  if (lasBtn) { lasBtn[K_DIS] = !canT || !gOn; sda(lasBtn, "on", gOn && lasOn); sa(lasBtn, AP, lasOn); tx("las-lbl", I.kl2); }
+  tx("int-lbl", `${I.c7}: ${pL(num(s[K_PIS]))} · ${I.c8}: ${pL(num(s[K_BPIS]))}`);
+  grp("tc", "" + num(s.thermalBrightCapPct), canT);
   const rail = $("mode-rail");
   if (rail) {
-    rail.style.setProperty("--idx", "" + M.max(0, MD.indexOf(ov as (typeof MD)[number])));
-    for (const b of qa("[data-m]")) {
-      const sel = da(b, "m") === ov;
-      (b as HTMLButtonElement).disabled = !canT;
-      sa(b, AC, sel);
-      b.tabIndex = canT && sel ? 0 : -1;
-    }
+    rail[K_STY].setProperty("--idx", "" + M.max(0, MD.indexOf(ov as (typeof MD)[number])));
+    grp("m", ov, canT, AC, (b, sel) => { b.tabIndex = canT && sel ? 0 : -1; });
   }
   vis("ac-row", ov === "auto");
-  const acVal = s.acClosedProfile || "utility";
-  for (const b of qa("[data-ac]")) {
-    (b as HTMLButtonElement).disabled = !canT;
-    sa(b, AC, da(b, "ac") === acVal);
-  }
-  setBg(
-    "mb",
-    p.modeSource === "manual" ? I.b7 : prof !== "normal" ? pL0 : "",
-    p.modeSource === "manual" ? "ac" : prof === "strict" ? "er" : "wn"
-  );
-  const tot = num(ct0.total, 8);
-  const jobs = num(p.maxJobs, tot);
-  const jobsOver = (s.maxJobsOverride ?? 0) > 0;
-  dis("ar", !canT || !jobsOver);
-  sa($("ar"), AP, !jobsOver);
-  dis("jd", !canT || jobs <= 1);
-  dis("ji", !canT || jobs >= tot);
-
-  setBg("fth", thL, thK);
-  vis("frow2", fi.showController);
-  if (fi.showController) {
-    tx("fctrl", fi.controller);
-    setBg("fown", fi.badgeText, fi.badgeKind, fi.tooltip);
-  }
-  const pC = num(ct0.performanceCores);
-  const eC = num(ct0.efficiencyCores);
-  const het = pC > 0;
-  const topo = het ? `${pC}P+${eC}E` : tr("d7", { n: tot });
-  const memP = clampPercent(rm.usedPct);
-  const up = tr("d6", { dur: fmtDur(h.uptimeSeconds, lang) });
-  const ld = (h.loadAvg || []).map((v) => num(v).toFixed(2)).join(" · ");
-  const mv = h.macosVersion && h.macosVersion !== "macOS" ? `macOS ${h.macosVersion}` : "macOS";
-
-  const dsParts = [sleepCfg, sd.combined].filter(Boolean);
-  const textUpdates: ReadonlyArray<readonly [string, string]> = [
-    ["hs", `${lidS(lid)} · ${pwrS(pwr, bp0)} · ${pL0}`],
-    ["m-sum", describeThrottleSummary(d, lang)],
-    ["bc", cap],
-    ["scr-foot", sd.combined || ""],
-    ["gs", describeGuardStatus(d, rest, lang)],
-    ["sv", `${jobs}`],
-    ["frpm", fi.rpmText],
-    ["fcap", fi.caption],
-    ["tp", `${topo} · ${tr("db", { n: memP })} · ${thL}`],
-    ["dmu", num(rm.usedGb).toFixed(1)],
-    ["dmt", `/ ${num(rm.totalGb).toFixed(1)} GB (${memP}%)`],
-    ["dc", `${topo} · ${tr("dc", { n: num(rm.compressedGb).toFixed(1) })}`],
-    ["dld", `${I.dd} ${ld || "-"}`],
-    ["dsp", d.cpuSpeedLimitPct != null ? `${tr("de", { n: num(d.cpuSpeedLimitPct, 100) })} · ${up}` : up],
-    ["ds", dsParts.length ? dsParts.join(" · ") : "—"],
-    ["dlm", lpmStr],
-    ["dhi", `${h.hostname || "Mac"} · ${h.chip || "Mac"} · ${mv}`],
-    ["cp", sp || "~/…/settings.json"],
-  ];
-  for (const [id, v] of textUpdates) tx(id, v);
-
-  const dmf = $("dmf");
-  if (dmf) {
-    sda(dmf, "k", memP >= 85 ? "er" : memP >= 60 ? "wn" : "ok");
-    dmf.style.width = `${memP}%`;
-  }
-  patchEnv(d, prof, het, p.niceLevel ?? 0);
-  vis("ce", d.settingsError);
-  for (const [, a, , key, isN] of CFG) {
-    const rawVal = key ? s[key] : undefined;
-    const val = a === "cl" ? s.lang || "auto" : "" + (isN ? num(rawVal) : rawVal || "utility");
-    for (const b of qa(`[data-${a}]`)) {
-      (b as HTMLButtonElement).disabled = !canT;
-      sa(b, AC, da(b, a) === val);
-    }
-  }
-  const dh = $("dh");
-  if (dh) dh.title = sp;
-  patchChrome();
+  grp("ac", s.acClosedProfile || "utility", canT);
+  setBg("mb", p.modeSource === "manual" ? I.b7 : prof !== "normal" ? pL0 : "", p.modeSource === "manual" ? "ac" : prof === "strict" ? "er" : "wn");
+  const tot = num(ct0.total, 8), jobs = num(p.maxJobs, tot), jobsOver = (s.maxJobsOverride ?? 0) > 0;
+  dis("ar", !canT || !jobsOver); sa($("ar"), AP, !jobsOver); dis("jd", !canT || jobs <= 1); dis("ji", !canT || jobs >= tot);
+  setBg("fth", thL, thK); vis("frow2", fi.showController);
+  if (fi.showController) { tx("fctrl", fi.controller); setBg("fown", fi.badgeText, fi.badgeKind, fi.tooltip); }
+  const pC = num(ct0.performanceCores), eC = num(ct0.efficiencyCores), het = pC > 0, topo = het ? `${pC}P+${eC}E` : tr("d7", { n: tot });
+  const memP = clampPercent(rm.usedPct), up = tr("d6", { dur: fmtDur(h.uptimeSeconds, lang) }), ld = (h.loadAvg || []).map((v) => fx(v, 2)).join(" · ");
+  const mv = h.macosVersion && h.macosVersion !== "macOS" ? `macOS ${h.macosVersion}` : "macOS", dsParts = [sleepCfg, sd.combined].filter(Boolean);
+  for (const [id, v] of [
+    ["hs", `${lidS(lid)} · ${pwrS(pwr, bp0)} · ${pL0}`], ["m-sum", describeThrottleSummary(d, lang)], ["bc", cap],
+    ["scr-foot", sd.combined || ""], ["gs", describeGuardStatus(d, rest, lang)], ["sv", `${jobs}`], ["frpm", fi.rpmText],
+    ["fcap", fi.caption], ["tp", `${topo} · ${tr("db", { n: memP })} · ${thL}`], ["dmu", fx(rm.usedGb)],
+    ["dmt", `/ ${fx(rm.totalGb)} GB (${memP}%)`], ["dc", `${topo} · ${tr("dc", { n: fx(rm.compressedGb) })}`],
+    ["dld", `${I.dd} ${ld || "-"}`], ["dsp", d.cpuSpeedLimitPct != null ? `${tr("de", { n: num(d.cpuSpeedLimitPct, 100) })} · ${up}` : up],
+    ["ds", dsParts.length ? dsParts.join(" · ") : "—"], ["dlm", lpmStr], ["dhi", `${h.hostname || "Mac"} · ${h.chip || "Mac"} · ${mv}`], ["cp", sp || "~/…/settings.json"],
+  ] as const) tx(id, v);
+  const dmf = $("dmf"); if (dmf) { sda(dmf, "k", memP >= 85 ? "er" : memP >= 60 ? "wn" : "ok"); dmf[K_STY].width = `${memP}%`; }
+  patchEnv(d, prof, het, p.niceLevel ?? 0); vis("ce", d.settingsError);
+  for (const [, a, , key, isN] of CFG) grp(a, a === "cl" ? s.lang || "auto" : a === "th" ? themePref : "" + (isN ? num(key ? s[key] : 0) : (key && s[key]) || "utility"), a === "th" || canT);
+  const dh = $("dh"); if (dh) dh.title = sp; patchChrome();
 }
 
 async function rpc(name: string, args: Record<string, unknown>, track = true): Promise<PanelSnapshot> {
   const t0 = performance.now();
   let res: ToolCallResult;
-  try {
-    res = await app.callServerTool({ name, arguments: args });
-  } catch (err) {
-    const e: RpcError = err instanceof Error ? err : new Error(String(err));
-    e.isBridge = true;
-    throw e;
-  }
+  try { res = await app.callServerTool({ name, arguments: args }); }
+  catch (err) { const e: RpcError = err instanceof Error ? err : new Error("" + err); e.isBridge = true; throw e; }
   const sc = res?.structuredContent as (PanelSnapshot & { errorKind?: string; errorDetail?: string }) | undefined;
-  const contentText = Array.isArray(res?.content)
-    ? (res.content[0] as { text?: string } | undefined)?.text
-    : undefined;
   if (res?.isError || !sc) {
-    const err: RpcError = new Error(contentText || "RPC error");
+    const err: RpcError = new Error((ARR(res?.content) ? (res.content[0] as { text?: string } | undefined)?.text : "") || "RPC error");
     if (sc?.errorKind) err.errorKind = sc.errorKind;
     if (sc?.errorDetail) err.errorDetail = sc.errorDetail;
     throw err;
   }
-  if (track) {
-    poller.recordExternalRpc({
-      totalMs: M.round(performance.now() - t0),
-      serverMs: sc.serverMs ?? 0,
-      markSuccess: true,
-    });
-    onOk();
-  }
+  if (track) { poller.recordExternalRpc({ totalMs: M.round(performance.now() - t0), serverMs: sc.serverMs ?? 0, markSuccess: true }); onOk(); }
   return sc;
 }
 
@@ -946,100 +554,52 @@ const poller = createAdaptivePoller<PanelSnapshot>({
   defaultEnabled: false,
   pauseWhenHidden: true,
   shouldSkipBackgroundPoll: () => !canT || syncing || bSync || drag || inF,
-  onMetrics: (m) => {
-    netM = m;
-    patchChrome();
-  },
+  onMetrics: (m) => { netM = m; patchChrome(); },
   fetcher: async ({ force, reason }) => {
     if (!canT) return null;
     const seq = ++pollSeq;
-    if (force) {
-      loading = true;
-      ct(busyT);
-      busyT = st(() => {
-        if (loading) {
-          spin = true;
-          patchChrome();
-        }
-      }, 150);
-    }
+    if (force) { loading = true; ct(busyT); busyT = st(() => { if (loading) { spin = true; patchChrome(); } }, 150); }
     try {
-      const sc = await rpc(
-        "clamshell_refresh",
-        { force: !!force, ...(force ? { fresh: true } : {}), ...(hash ? { ifHash: hash } : {}) },
-        false
-      );
+      const sc = await rpc("clamshell_refresh", { force: !!force, ...(force ? { fresh: true } : {}), ...(hash ? { ifHash: hash } : {}) }, false);
       if (seq !== pollSeq) return null;
-      onOk();
-      applyData(sc);
-      sc.unchanged ? patchChrome() : patchAll(cur);
+      onOk(); applyData(sc); sc[K_UCH] ? patchChrome() : patchAll(cur);
       return sc;
     } catch (err) {
       if (seq !== pollSeq) return null;
       onFail(reason);
-      if (!cur) showEmpty({ sp: exErr(err, "e0"), r: 1 });
+      if (!cur) showEmpty([exErr(err, "e0"), "", 1]);
       else if (reason === "manual") setErr(err, "e0", () => void refreshNow(true));
       throw err;
     } finally {
-      if (force) {
-        ct(busyT);
-        loading = spin = false;
-        patchChrome();
-      }
+      if (force) { ct(busyT); loading = spin = false; patchChrome(); }
     }
   },
 });
 
 const bCtrl = createBrightnessController<PanelSnapshot>({
-  setter: (percent) => {
-    pollSeq += 1;
-    return rpc("clamshell_set_brightness", { percent });
-  },
-  onOptimistic: (p) => {
-    optB = p;
-    patchBright(p, canT, true);
-  },
-  onSyncChange: (s) => {
-    bSync = s;
-    patchFb();
-  },
+  setter: (percent) => (pollSeq++, rpc("clamshell_set_brightness", { percent })),
+  onOptimistic: (p) => { optB = p; patchBright(p, canT, true); },
+  onSyncChange: (s) => { bSync = s; patchFb(); },
   onCommit: (sc, target) => {
-    pollSeq += 1;
-    optB = null;
-    if (sc) applyData(sc);
-    const a = sc?.brightnessAction;
-    const isT = a?.mode === "saved_target";
-    patchAll(cur);
-    setOk(isT ? "s3" : "s4", { n: isT ? a?.savedPercent ?? target : a?.percent ?? target });
+    pollSeq++; optB = null; if (sc) applyData(sc);
+    const a = sc?.brightnessAction, isT = a?.mode === "saved_target";
+    patchAll(cur); setOk(isT ? "s3" : "s4", { n: isT ? a?.savedPercent ?? target : a?.percent ?? target });
   },
   onRollback: (err, target) => {
-    optB = null;
-    const ok = hasD(cur);
-    patchBright(effB(cur) ?? 20, canT && ok, ok);
-    setErr(err, "e1", () => void setB(target));
+    optB = null; const ok = hasD(cur); patchBright(effB(cur) ?? 20, canT && ok, ok); setErr(err, "e1", () => void setB(target));
   },
 });
 
 const setB = (v: number, imm = true): Promise<void> | undefined => bCtrl.schedule(v, { immediate: imm });
-
+const qD = (d: string[] | null, fn: () => unknown): void => { if (d) queueCfg({ [K_DC]: d }); fn(); };
 const requestBrightness = (target: number, imm = true, prevVal = effB(cur) ?? 20): void => {
   const clamped = clampPercent(target);
   if (clamped === 0 && prevVal > 0 && !dismissedSet.has("mac_brightness_zero")) {
-    openConfirm({
-      key: "mac_brightness_zero",
-      titleKey: "b8",
-      bodyKey: "qb",
-      onConfirm: (dismissed) => {
-        if (dismissed) queueCfg({ dismissedConfirms: dismissed });
-        void setB(0, true);
-      },
-      onCancel: () => {
-        optB = null;
-        const ok = hasD(cur);
-        patchBright(effB(cur) ?? prevVal, canT && ok, ok);
-      },
-    });
-    return;
+    return openConfirm([
+      "mac_brightness_zero", "b8", "qb",
+      (d) => qD(d, () => setB(0, true)),
+      () => { optB = null; const ok = hasD(cur); patchBright(effB(cur) ?? prevVal, canT && ok, ok); },
+    ]);
   }
   void setB(clamped, imm);
 };
@@ -1047,117 +607,84 @@ const requestBrightness = (target: number, imm = true, prevVal = effB(cur) ?? 20
 const refreshNow = (force = true): Promise<PanelSnapshot | null> =>
   canT ? poller.trigger({ force, reason: force ? "manual" : "poll" }).catch(() => null) : Promise.resolve(null);
 
-async function lockNow(): Promise<void> {
-  if (locking || !canT) return;
-  locking = true;
+const runAct = async (lk: 0 | 1): Promise<void> => {
+  if ((lk ? locking : sleeping) || !canT) return;
+  lk ? (locking = true) : (sleeping = true);
   patchChrome();
   try {
-    const r = (await rpc("clamshell_lock_screen", {})) as PanelSnapshot & { verified?: boolean };
-    if (cur && r?.verified !== false) {
-      cur = { ...cur, screenLocked: true };
+    const r = (await rpc(lk ? "clamshell_lock_screen" : "clamshell_sleep_display", {})) as PanelSnapshot & { verified?: boolean };
+    const ok = lk ? r?.verified !== false : r?.displayAsleep === true;
+    if (cur && ok) {
+      cur = lk ? { ...cur, screenLocked: true } : { ...cur, displayAsleep: true, [K_DISP]: cur[K_DISP] ? { ...cur[K_DISP], [K_ASL]: true, confirmedAsleep: true } : cur[K_DISP] };
       patchAll(cur);
     }
-    setOk(r?.verified === false ? "s5" : "s6");
-    void refreshNow(true);
-  } catch (e) {
-    setErr(e, "e2", () => void lockNow());
-  } finally {
-    locking = false;
-    patchChrome();
-  }
-}
+    setOk(lk ? (ok ? "s6" : "s5") : ok ? "s7" : "s8"); void refreshNow(true);
+  } catch (e) { setErr(e, lk ? "e2" : "e8", () => void runAct(lk)); }
+  finally { lk ? (locking = false) : (sleeping = false); patchChrome(); }
+};
 
 async function flushQ(): Promise<void> {
   if (inF || !pend) return;
-  inF = syncing = true;
-  patchFb();
+  inF = syncing = true; patchFb();
   try {
     while (pend) {
-      const patch: Partial<SettingsState> = pend;
-      const g = gen;
-      pend = null;
+      const patch: Partial<SettingsState> = pend, g = gen; pend = null;
       try {
-        pollSeq += 1;
+        pollSeq++;
         const sc = await rpc("clamshell_configure", patch as Record<string, unknown>);
-        pollSeq += 1;
-        conf = sc;
-        if (sc.hash) hash = sc.hash;
-        syncSnap(sc);
-        saveSnap(sc);
+        pollSeq++; conf = sc; if (sc.hash) hash = sc.hash; syncSnap(sc); saveSnap(sc);
         const ok = g === gen && !pend;
-        cur = ok ? sc : cur?.settings ? computeOptimisticState(sc, cur.settings) : sc;
+        cur = ok ? sc : cur?.[K_SETT] ? computeOptimisticState(sc, cur[K_SETT]) : sc;
         if (ok) {
-          patchAll(cur);
-          setOk("s1");
-          if (cfgO) {
-            tx("co", `✓ ${I.s1}`);
-            vis("co", 1);
-            ct(cfgT);
-            cfgT = st(() => vis("co", 0), 2200);
-          }
+          patchAll(cur); setOk("s1");
+          if (cfgO) { tx("co", `✓ ${I.s1}`); vis("co", 1); ct(cfgT); cfgT = st(() => vis("co", 0), 2200); }
         }
       } catch (err) {
-        if (pend) {
-          pend = { ...patch, ...(pend as Partial<SettingsState>) };
-          continue;
-        }
-        cur = conf;
-        patchAll(cur);
-        setErr(err, "e3", () => queueCfg(patch));
-        break;
+        if (pend) { pend = { ...patch, ...(pend as Partial<SettingsState>) }; continue; }
+        cur = conf; patchAll(cur); setErr(err, "e3", () => queueCfg(patch)); break;
       }
     }
   } finally {
-    inF = false;
-    syncing = !!pend;
-    patchFb();
-    if (pend) void flushQ();
+    inF = false; syncing = !!pend; patchFb(); if (pend) void flushQ();
   }
 }
 
 const queueCfg = (p: Partial<SettingsState>): void => {
-  gen += 1;
-  pend = { ...(pend || {}), ...p };
-  syncing = true;
-  if (cur) {
-    cur = computeOptimisticState(cur, p);
-    patchAll(cur);
-  }
+  gen++; pend = { ...(pend || {}), ...p }; syncing = true;
+  if (cur) { cur = computeOptimisticState(cur, p); patchAll(cur); }
   void flushQ();
+};
+
+const applyLang = (): void => { cur ? patchAll(cur) : (renderEmp(), patchChrome()); };
+const setLang = (ch: string): void => {
+  const nl = ch === "auto" ? null : ch;
+  storeL(nl); lastSL = nl; lang = (nl as PanelLang | null) || resL(null, null);
+  patchI18n(); applyLang();
+  if (canT) queueCfg({ lang: ch });
 };
 
 const syncCtx = (c: HostContext | null | undefined): void => {
   const loc = typeof c?.locale === "string" ? c.locale : null;
   if (loc && loc !== hostLoc) {
     hostLoc = loc;
-    if (!storeL() && !cur?.settings?.lang) {
+    if (!storeL() && !cur?.[K_SETT]?.lang) {
       const n = resL(null, cur?.locale);
-      if (n !== lang) {
-        lang = n;
-        patchI18n();
-        if (cur) patchAll(cur);
-        else {
-          renderEmp();
-          patchChrome();
-        }
-      }
+      if (n !== lang) { lang = n; patchI18n(); applyLang(); }
     }
   }
 };
 
-const setLang = (ch: string): void => {
-  const nl = ch === "auto" ? null : ch;
-  storeL(nl);
-  lastSL = nl;
-  lang = (nl as PanelLang | null) || resL(null, null);
-  patchI18n();
+const setTheme = (ch: string): void => {
+  const nt = parseTh(ch);
+  themeLocked = true; themePref = nt; app.setThemePreference?.(nt);
   if (cur) patchAll(cur);
-  else {
-    renderEmp();
-    patchChrome();
-  }
-  if (canT) queueCfg({ lang: ch });
+  if (canT) queueCfg({ theme: nt });
 };
+const persistHostTheme = (ht: "light" | "dark"): void => {
+  obsHT = ht;
+  if (canT && ht !== savedHT) { savedHT = ht; queueCfg({ lastHostTheme: ht }); }
+};
+app.onhostthemechanged = persistHostTheme;
 
 const pctPtr = (trk: HTMLElement, x: number): number => {
   const r = trk.getBoundingClientRect();
@@ -1165,308 +692,120 @@ const pctPtr = (trk: HTMLElement, x: number): number => {
 };
 
 on(root, "click", (e: MouseEvent) => {
-  if (activeConfirm && e.target === $("cfm-ov")) {
-    closeConfirm(false);
-    return;
-  }
+  if (activeConfirm && e.target === $("cfm-ov")) return closeConfirm(false);
   const b = cS(e, "button") as HTMLButtonElement | null;
-  if (!b || b.disabled) return;
+  if (!b || b[K_DIS]) return;
   const a = da(b, "a");
-  if (a === "cfm-ok") {
-    closeConfirm(true);
-    return;
-  }
-  if (a === "cfm-no") {
-    closeConfirm(false);
-    return;
-  }
-  if (a === "refresh" || a === "bnr-retry") {
-    if (app.isConnected()) {
-      if (canT) void refreshNow(true);
-    } else {
-      void connectHost(true);
-    }
-    return;
-  }
-  if (a === "bnr-dismiss") {
-    bnrX = true;
-    patchBnr();
-    return;
-  }
-  if (a === "retry") {
-    fb?.retry?.();
-    return;
-  }
+  if (a === "cfm-ok" || a === "cfm-no") return closeConfirm(a === "cfm-ok");
+  if (a === "refresh" || a === "bnr-retry") return void (app.isConnected() ? canT && refreshNow(true) : connectHost(true));
+  if (a === "bnr-dismiss") { bnrX = true; return patchBnr(); }
+  if (a === "retry") return void fb?.[2]?.();
   if (a === "fb-det" || a === "bnr-det" || a === "emp-det") {
     const k = a.slice(0, -4);
     rawS = rawS === k ? "" : k;
-    if (k === "fb") patchFb();
-    else if (k === "bnr") patchBnr();
-    else renderEmp();
-    return;
+    return k === "fb" ? patchFb() : k === "bnr" ? patchBnr() : renderEmp();
   }
-  if (a === "cfg" || a === "cx") {
-    cfgO = a === "cfg" ? !cfgO : false;
-    patchChrome();
-    return;
-  }
+  if (a === "cfg" || a === "cx") { cfgO = a === "cfg" ? !cfgO : false; return patchChrome(); }
   if (a === "cp") {
-    const p = $("cp")?.textContent;
+    const p = $("cp")?.[K_TC];
     if (!p) return;
-    const ok = (): void => {
-      cpOk = true;
-      tx("cb", `✓ ${I.cb}`);
-      ct(cpT);
-      cpT = st(() => {
-        cpOk = false;
-        tx("cb", I.ca);
-      }, 2e3);
-    };
-    if (typeof navigator < "u" && navigator.clipboard?.writeText) {
-      void navigator.clipboard.writeText(p).then(ok, ok);
-    } else {
-      ok();
-    }
+    const ok = (): void => { cpOk = true; tx("cb", `✓ ${I.cb}`); ct(cpT); cpT = st(() => { cpOk = false; tx("cb", I.ca); }, 2e3); };
+    typeof navigator < "u" && navigator.clipboard?.writeText ? void navigator.clipboard.writeText(p).then(ok, ok) : ok();
     return;
   }
-  const lg = da(b, "lg");
-  if (lg && lg !== lang) {
-    setLang(lg);
-    return;
-  }
-  const cl = da(b, "cl");
-  if (cl) {
-    setLang(cl);
-    return;
-  }
+  const lg = da(b, "lg"), cl = da(b, "cl"), th = da(b, "th");
+  if (lg && lg !== lang) return setLang(lg);
+  if (cl) return setLang(cl);
+  if (th) return setTheme(th);
   if (!canT) return;
-  if (a === "lock") {
-    openConfirm({
-      key: "mac_lock",
-      titleKey: "k6",
-      bodyKey: "ql",
-      onConfirm: (dismissed) => {
-        if (dismissed) queueCfg({ dismissedConfirms: dismissed });
-        void lockNow();
-      },
-    });
-    return;
-  }
-  if (a === "auto") {
-    poller.setEnabled((autoW = !poller.getMetrics().enabled));
-    return;
-  }
+  if (a === "sleep") return openConfirm(["mac_sleep_display", "qt", "qs", (d) => qD(d, () => runAct(0))]);
+  if (a === "lock") return openConfirm(["mac_lock", "k6", "ql", (d) => qD(d, () => runAct(1))]);
+  if (a === "las") return queueCfg({ [K_LAS]: (cur?.[K_SETT]?.[K_LAS] ?? cur?.[K_SETT]?.lock_auto_sleep) === false });
+  if (a === "auto") return void poller.setEnabled((autoW = !poller.getMetrics().enabled));
   if (a === "guard") {
-    const nextGuard = gOff(cur);
-    openConfirm({
-      key: "mac_guard",
-      titleKey: nextGuard ? "ge" : "gd",
-      bodyKey: "qg",
-      onConfirm: (dismissed) => {
-        queueCfg(dismissed ? { guardEnabled: nextGuard, dismissedConfirms: dismissed } : { guardEnabled: nextGuard });
-      },
-    });
-    return;
+    const g = gOff(cur);
+    return openConfirm(["mac_guard", g ? "ge" : "gd", "qg", (d) => queueCfg(d ? { [K_GE]: g, [K_DC]: d } : { [K_GE]: g })]);
   }
-  if (a === "jauto") {
-    queueCfg({ maxJobsOverride: 0 });
-    return;
-  }
-  const bs = da(b, "bs");
-  if (bs !== null) {
-    const curB = effB(cur) ?? 20;
-    requestBrightness(clampPercent(curB + +bs), true, curB);
-    return;
-  }
-  const br = da(b, "br");
-  if (br !== null) {
-    requestBrightness(+br, true, effB(cur) ?? 20);
-    return;
-  }
-  const js = da(b, "js");
-  if (js !== null) {
-    const tot = num(cur?.cpuTopology?.total, 8);
-    queueCfg({ maxJobsOverride: M.max(1, M.min(tot, num(cur?.policy?.maxJobs, tot) + +js)) });
-    return;
-  }
-  const dm = da(b, "m");
-  if (dm) {
-    queueCfg({ modeOverride: dm });
-    return;
-  }
-  const ac = da(b, "ac");
-  if (ac) {
-    queueCfg({ acClosedProfile: ac });
-    return;
-  }
-  const tc = da(b, "tc");
-  if (tc !== null) {
-    queueCfg({ thermalBrightCapPct: +tc });
-    return;
-  }
-  for (const [, at, , key, isN] of CFG) {
-    if (key) {
-      const v = da(b, at);
-      if (v !== null) {
-        queueCfg({ [key]: isN ? +v : v } as Partial<SettingsState>);
-        return;
-      }
-    }
-  }
+  if (a === "jauto") return queueCfg({ maxJobsOverride: 0 });
+  const bs = da(b, "bs"), br = da(b, "br"), js = da(b, "js"), dm = da(b, "m"), ac = da(b, "ac"), tc = da(b, "tc");
+  if (bs !== null || br !== null) { const curB = effB(cur) ?? 20; return requestBrightness(bs !== null ? clampPercent(curB + +bs) : +br!, true, curB); }
+  if (js !== null) { const tot = num(cur?.[K_CT]?.total, 8); return queueCfg({ maxJobsOverride: M.max(1, M.min(tot, num(cur?.[K_POL]?.maxJobs, tot) + +js)) }); }
+  if (dm) return queueCfg({ modeOverride: dm });
+  if (ac) return queueCfg({ acClosedProfile: ac });
+  if (tc !== null) return queueCfg({ thermalBrightCapPct: +tc });
+  for (const [, at, , key, isN] of CFG) if (key) { const v = da(b, at); if (v !== null) return queueCfg({ [key]: isN ? +v : v } as Partial<SettingsState>); }
 });
 
+const handleBrightPtr = (trk: HTMLElement, x: number): void => {
+  const p = pctPtr(trk, x);
+  p === 0 && dragStartB > 0 && !dismissedSet.has("mac_brightness_zero") ? ((optB = 0), patchBright(0, canT, true)) : void setB(p, false);
+};
 on(root, "pointerdown", (e: PointerEvent) => {
   if (e.button && e.button !== 0) return;
-  const trk = cS(e, "#bright-track");
+  const trk = cS(e, `#${K_BT}`);
   if (!trk || ga(trk, AD) === "true") return;
-  drag = true;
-  dragStartB = effB(cur) ?? 20;
-  sda(trk, "drag", "true");
-  trk.setPointerCapture?.(e.pointerId);
-  const p = pctPtr(trk, e.clientX);
-  if (p === 0 && dragStartB > 0 && !dismissedSet.has("mac_brightness_zero")) {
-    optB = 0;
-    patchBright(0, canT, true);
-  } else {
-    void setB(p, false);
-  }
+  drag = true; dragStartB = effB(cur) ?? 20; sda(trk, "drag", "true"); trk.setPointerCapture?.(e.pointerId);
+  handleBrightPtr(trk, e.clientX);
 });
-
-on(root, "pointermove", (e: PointerEvent) => {
-  const trk = drag ? $("bright-track") : null;
-  if (!trk) return;
-  const p = pctPtr(trk, e.clientX);
-  if (p === 0 && dragStartB > 0 && !dismissedSet.has("mac_brightness_zero")) {
-    optB = 0;
-    patchBright(0, canT, true);
-  } else {
-    void setB(p, false);
-  }
-});
-
+on(root, "pointermove", (e: PointerEvent) => { const trk = drag ? $(K_BT) : null; if (trk) handleBrightPtr(trk, e.clientX); });
 const endDrag = (e?: PointerEvent): void => {
   if (!drag) return;
   drag = false;
-  const trk = $("bright-track");
+  const trk = $(K_BT);
   trk?.removeAttribute("data-drag");
-  if (trk && e?.clientX != null) {
-    requestBrightness(pctPtr(trk, e.clientX), true, dragStartB);
-  } else {
-    void bCtrl.flush();
-  }
+  trk && e?.clientX != null ? requestBrightness(pctPtr(trk, e.clientX), true, dragStartB) : void bCtrl.flush();
   if (defr && cur) patchAll(cur);
 };
-on(window, PU, endDrag);
-on(window, PC, () => endDrag());
+on(window, "pointerup", endDrag);
+on(window, "pointercancel", () => endDrag());
 
 on(root, "keydown", (e: KeyboardEvent) => {
   if (e.key === "Escape") {
-    if (activeConfirm) {
-      closeConfirm(false);
-      e.preventDefault();
-      return;
-    }
-    if (cfgO) {
-      cfgO = false;
-      patchChrome();
-      $("cfg-btn")?.focus();
-      e.preventDefault();
-    } else {
-      const dt = $("diag-tray") as HTMLDetailsElement | null;
-      if (dt?.open) {
-        dt.open = false;
-        dt.querySelector("summary")?.focus();
-        e.preventDefault();
-      }
-    }
+    if (activeConfirm) { closeConfirm(false); e[K_PD](); return; }
+    if (cfgO) { cfgO = false; patchChrome(); $("cfg-btn")?.focus(); e[K_PD](); }
+    else { const dt = $("diag-tray") as HTMLDetailsElement | null; if (dt?.open) { dt.open = false; dt.querySelector("summary")?.focus(); e[K_PD](); } }
     return;
   }
-  const tgt = e.target as HTMLElement | null;
-  if (tgt?.id === "bright-track") {
-    if (ga(tgt, AD) === "true") return;
-    const c = effB(cur) ?? 20;
-    const s = e.shiftKey ? 10 : 1;
-    const d = (
-      {
-        [AR]: s,
-        ArrowUp: s,
-        [AL]: -s,
-        ArrowDown: -s,
-        PageUp: 10,
-        PageDown: -10,
-        Home: -c,
-        End: 100 - c,
-      } as Record<string, number | undefined>
-    )[e.key];
-    if (d !== undefined) {
-      e.preventDefault();
-      requestBrightness(clampPercent(c + d), false, c);
-    }
+  if ((e.target as HTMLElement | null)?.id === K_BT) {
+    if (ga(e.target as Element, AD) === "true") return;
+    const c = effB(cur) ?? 20, s = e.shiftKey ? 10 : 1;
+    const d = ({ [AR]: s, ArrowUp: s, [AL]: -s, ArrowDown: -s, PageUp: 10, PageDown: -10, Home: -c, End: 100 - c } as Record<string, number | undefined>)[e.key];
+    if (d !== undefined) { e[K_PD](); requestBrightness(clampPercent(c + d), false, c); }
     return;
   }
   const dir = e.key === AR ? 1 : e.key === AL ? -1 : 0;
   if (!dir || !canT) return;
-  const mb = cS(e, "[data-m]");
-  const pb = cS(e, "[data-br]");
-  if (mb) {
-    e.preventDefault();
-    const mVal = da(mb, "m") as (typeof MD)[number] | null;
-    const n = MD[(MD.indexOf(mVal ?? "auto") + dir + 5) % 5];
-    queueCfg({ modeOverride: n });
-    q1(`[data-m="${n}"]`)?.focus();
-  } else if (pb) {
-    e.preventDefault();
-    const bVal = +(da(pb, "br") ?? 0) as (typeof PR)[number];
-    const n = PR[(PR.indexOf(bVal) + dir + 5) % 5];
-    requestBrightness(n, true, effB(cur) ?? 20);
-    q1(`[data-br="${n}"]`)?.focus();
+  for (const [at, list, act] of [["m", MD, (n: string | number) => queueCfg({ modeOverride: "" + n })], ["br", PR, (n: string | number) => requestBrightness(+n, true, effB(cur) ?? 20)]] as const) {
+    const el = cS(e, `[data-${at}]`);
+    if (el) {
+      e[K_PD]();
+      const raw = da(el, at) ?? "", idx = (list as readonly (string | number)[]).indexOf(at === "br" ? +raw : raw);
+      const n = list[(M.max(0, idx) + dir + 5) % 5];
+      act(n); q1(`[data-${at}="${n}"]`)?.focus();
+      return;
+    }
   }
 });
 
-const detach = attachRevealRefresh({
-  doc,
-  win: window,
-  target: docEl,
-  poller,
-  onReveal: (r) => canT && poller.forceNow(r).catch(NOOP),
-});
+const detach = attachRevealRefresh({ doc, win: window, target: docEl, poller, onReveal: (r) => canT && poller.forceNow(r).catch(NOOP) });
 
-app.ontoolinput = () => {
-  if (!cur) {
-    loading = true;
-    showEmpty({ k: "r1" });
-  }
-};
-
+app.ontoolinput = () => { if (!cur) { loading = true; showEmpty([undefined, "r1"]); } };
 app.ontoolresult = (r) => {
   const sc = r?.structuredContent as PanelSnapshot | undefined;
-  if (!sc || typeof sc !== "object" || (!sc.unchanged && !sc.policy && !sc.host)) return;
-  pollSeq += 1;
-  const prev = hash;
-  const had = !!cur;
-  onOk();
-  applyData(sc);
-  loading = false;
+  if (!sc || typeof sc !== "object" || (!sc[K_UCH] && !sc[K_POL] && !sc.host)) return;
+  pollSeq++;
+  const prev = hash, had = !!cur;
+  onOk(); applyData(sc); loading = false;
   if (canT) poller.markInitialBoot();
-  had && (sc.unchanged || (sc.hash && sc.hash === prev)) ? patchChrome() : patchAll(cur);
+  had && (sc[K_UCH] || (sc.hash && sc.hash === prev)) ? patchChrome() : patchAll(cur);
 };
-
 app.onhostcontextchanged = (ctx) => {
   syncCtx(ctx);
-  if (canT && (ctx?.containerDimensions || ctx?.displayMode) && !drag && !bSync) {
-    void poller.forceNow("host-context").catch(NOOP);
-  }
+  if (canT && (ctx?.containerDimensions || ctx?.displayMode) && !drag && !bSync) void poller.forceNow("host-context").catch(NOOP);
 };
-
 app.onteardown = () => {
-  ct(busyT);
-  ct(fbT);
-  ct(cfgT);
-  ct(cpT);
-  detach();
-  poller.destroy();
-  bCtrl.destroy();
-  window.removeEventListener(PU, endDrag);
+  ct(busyT); ct(fbT); ct(cfgT); ct(cpT); detach(); poller.destroy(); bCtrl.destroy();
+  window.removeEventListener("pointerup", endDrag);
   return {};
 };
 
@@ -1474,59 +813,39 @@ async function connectHost(manual = false): Promise<void> {
   try {
     await app.connect();
     canT = app.hasServerTools();
+    const ht = app.getResolvedHostTheme?.() || obsHT;
+    if (canT) {
+      const ip: Partial<SettingsState> = {};
+      if (ht && ht !== savedHT) { savedHT = ht; ip.lastHostTheme = ht; }
+      if (themeLocked && themePref !== parseTh(conf?.[K_SETT]?.theme)) ip.theme = themePref;
+      if (ip.lastHostTheme || ip.theme) queueCfg(ip);
+    }
     syncCtx(app.getHostContext());
     onOk();
+    const hasBT = FIN(boot?.bootTs);
     if (canT) {
       if (autoW) poller.setEnabled(true);
-      if (cur) poller.markInitialBoot(boot && !useCached && typeof boot.bootTs === "number" ? boot.bootTs : undefined);
-    } else {
-      poller.setEnabled(false);
-    }
-    if (cur) patchAll(cur);
-    else {
-      renderEmp();
-      patchChrome();
-    }
+      if (cur) poller.markInitialBoot(!useCached && hasBT ? boot!.bootTs : undefined);
+    } else poller.setEnabled(false);
+    cur ? patchAll(cur) : (renderEmp(), patchChrome());
     if (canT) {
-      const freshBoot =
-        !useCached &&
-        !!boot &&
-        !boot.stale &&
-        typeof boot.bootTs === "number" &&
-        Date.now() - boot.bootTs < 2500;
+      const freshBoot = !useCached && !boot?.stale && hasBT && Date.now() - boot!.bootTs! < 2500;
       if (manual) await refreshNow(true);
-      else if (!freshBoot && (useCached || boot?.stale || (boot && typeof boot.bootTs === "number"))) {
-        void poller.trigger({ force: false, reason: "swr" }).catch(NOOP);
-      } else if (!cur) {
-        st(() => {
-          if (!cur) void refreshNow(true);
-        }, 150);
-      }
+      else if (!freshBoot && (useCached || boot?.stale || hasBT)) void poller.trigger({ force: false, reason: "swr" }).catch(NOOP);
+      else if (!cur) st(() => { if (!cur) void refreshNow(true); }, 150);
     }
   } catch (e) {
-    canT = false;
-    loading = first = false;
-    poller.setEnabled(false);
+    canT = loading = first = false; poller.setEnabled(false);
     const raw = e instanceof Error ? e.message : "" + (e || "");
-    if (!cur) showEmpty({ sp: { br: raw, raw }, r: 1 });
-    else {
-      bnrE = { key: "b0", raw };
-      bnrX = false;
-      if (rawS === "bnr") rawS = "";
-      patchAll(cur);
-    }
+    if (!cur) showEmpty([["", raw, raw], "", 1]);
+    else { bnrE = ["b0", "", raw]; bnrX = false; if (rawS === "bnr") rawS = ""; patchAll(cur); }
   }
 }
 
 (() => {
-  mount();
-  patchI18n();
-  if (initSnap) {
-    syncSnap(initSnap);
-    patchAll(initSnap);
-    if (boot && !useCached) saveSnap(boot);
-  } else {
-    showEmpty({ k: "r1" });
-  }
+  app.setThemePreference?.(themePref);
+  mount(); patchI18n();
+  if (initSnap) { syncSnap(initSnap); patchAll(initSnap); if (boot && !useCached) saveSnap(boot); }
+  else showEmpty([undefined, "r1"]);
   void connectHost(false);
 })();

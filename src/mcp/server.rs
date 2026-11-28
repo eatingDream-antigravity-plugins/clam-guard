@@ -550,13 +550,14 @@ mod tests {
     struct TestDisplay {
         builtins: Vec<u32>,
         level: Mutex<f32>,
+        asleep: std::sync::atomic::AtomicBool,
     }
     impl DisplayBackend for TestDisplay {
         fn get_displays(&self) -> (Vec<u32>, Vec<u32>) {
             (self.builtins.clone(), vec![])
         }
         fn is_asleep(&self, _id: u32) -> Option<bool> {
-            Some(false)
+            Some(self.asleep.load(std::sync::atomic::Ordering::Relaxed))
         }
         fn get_brightness(&self, _id: u32) -> Option<f32> {
             if self.builtins.is_empty() {
@@ -573,6 +574,8 @@ mod tests {
             true
         }
         fn sleep_display_now(&self) -> bool {
+            self.asleep
+                .store(true, std::sync::atomic::Ordering::Relaxed);
             true
         }
         fn lock_screen_now(
@@ -594,6 +597,7 @@ mod tests {
             TestDisplay {
                 builtins: vec![],
                 level: Mutex::new(0.0),
+                asleep: std::sync::atomic::AtomicBool::new(false),
             },
             TestFanSensor("fanless"),
         ));
@@ -644,7 +648,7 @@ mod tests {
                     .as_array()
                     .unwrap()
                     .len(),
-                3
+                4
             );
         }
         for params in [json!({"protocolVersion": "2099-01-01"}), json!({})] {
@@ -671,7 +675,7 @@ mod tests {
                 .as_array()
                 .unwrap()
                 .len(),
-            5
+            6
         );
 
         let mut plain = McpSession::default();
@@ -688,6 +692,7 @@ mod tests {
             [
                 "clamshell_panel",
                 "clamshell_set_brightness",
+                "clamshell_sleep_display",
                 "clamshell_lock_screen"
             ]
         );
@@ -724,7 +729,7 @@ mod tests {
                     .as_array()
                     .unwrap()
                     .len(),
-                3
+                4
             );
             let err_resp = handle_rpc_value_with_session(
                 &json!({"jsonrpc": "2.0", "id": 100, "method": "tools/call", "params": {"name": "clamshell_configure", "arguments": {"guardEnabled": false}}}),
@@ -880,6 +885,7 @@ mod tests {
             TestDisplay {
                 builtins: vec![1],
                 level: Mutex::new(0.0),
+                asleep: std::sync::atomic::AtomicBool::new(false),
             },
             TestFanSensor("active:2140,2210"),
         ));
@@ -916,12 +922,17 @@ mod tests {
                 "clamshell_refresh",
                 "clamshell_configure",
                 "clamshell_set_brightness",
+                "clamshell_sleep_display",
                 "clamshell_lock_screen"
             ]
         );
-        // Verify guardEnabled is exposed in English tools/list schema
+        // Verify guardEnabled and lockAutoSleep are exposed in English tools/list schema
         assert_eq!(
             tools["result"]["tools"][2]["inputSchema"]["properties"]["guardEnabled"]["type"],
+            "boolean"
+        );
+        assert_eq!(
+            tools["result"]["tools"][2]["inputSchema"]["properties"]["lockAutoSleep"]["type"],
             "boolean"
         );
 
@@ -1102,6 +1113,18 @@ mod tests {
         .unwrap();
         assert_eq!(full_refresh["result"]["structuredContent"]["stale"], false);
 
+        // Sleep display tool puts display to sleep without mutating brightness
+        let slept = handle_rpc_value_with_session(
+            &json!({"jsonrpc":"2.0","id":54,"method":"tools/call","params":{"name":"clamshell_sleep_display","arguments":{}}}),
+            &mut session,
+            &engine,
+            &html_loader,
+        )
+        .unwrap();
+        assert!(slept["result"].get("isError").is_none());
+        assert_eq!(slept["result"]["structuredContent"]["ok"], true);
+        assert_eq!(slept["result"]["structuredContent"]["displayAsleep"], true);
+
         // Desktop Mac (open/unknown lid + no built-in display) returns explicit isError: true
         // and honors persisted settings.lang via engine.detect_lang() across all tool error paths.
         let desktop_dir = dir.join("desktop");
@@ -1120,6 +1143,7 @@ mod tests {
             TestDisplay {
                 builtins: vec![],
                 level: Mutex::new(0.0),
+                asleep: std::sync::atomic::AtomicBool::new(false),
             },
             TestFanSensor("active:2140,2210"),
         ));
@@ -1156,6 +1180,78 @@ mod tests {
             .as_str()
             .unwrap()
             .contains("亮度需在 0 到 100 之间"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn resources_read_rewrites_byte0_ssr_theme() {
+        use crate::mcp::tools::APP_URI;
+        let dir =
+            std::env::temp_dir().join(format!("mac-clamshell-ssr-theme-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let html_path = dir.join("panel.html");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            &html_path,
+            "<!doctype html><html lang=\"en\" style=\"background:#0B0D12;color-scheme:dark\"><head><meta name=\"color-scheme\" content=\"dark\"></head><body style=\"background:#0B0D12\"><script type=\"module\">/*__MAC_CLAMSHELL_BOOT__*/</script></body></html>",
+        )
+        .unwrap();
+
+        let engine = Arc::new(TelemetryEngine::new(
+            dir.clone(),
+            "mac-clamshell-mcp".into(),
+            TestProbe { lid_closed: false },
+            TestDisplay {
+                builtins: vec![0x1111],
+                level: Mutex::new(50.0),
+                asleep: std::sync::atomic::AtomicBool::new(false),
+            },
+            TestFanSensor("active:2140,2210"),
+        ));
+        let html_loader = HtmlLoader::new(Some(html_path));
+        let mut session = McpSession::default();
+        let _ = handle_rpc_value_with_session(
+            &json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":LATEST_PROTOCOL_VERSION,"capabilities":{"extensions":{UI_EXTENSION:{"mimeTypes":[APP_MIME]}}}}}),
+            &mut session,
+            &engine,
+            &html_loader,
+        );
+
+        let dark_res = handle_rpc_value_with_session(
+            &json!({"jsonrpc":"2.0","id":2,"method":"resources/read","params":{"uri":APP_URI}}),
+            &mut session,
+            &engine,
+            &html_loader,
+        )
+        .unwrap();
+        let dark_html = dark_res["result"]["contents"][0]["text"].as_str().unwrap();
+        assert!(dark_html.contains("style=\"background:#0B0D12;color-scheme:dark\""));
+
+        let cfg = handle_rpc_value_with_session(
+            &json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"clamshell_configure","arguments":{"theme":"system","lastHostTheme":"light"}}}),
+            &mut session,
+            &engine,
+            &html_loader,
+        )
+        .unwrap();
+        assert_eq!(
+            cfg["result"]["structuredContent"]["settings"]["lastHostTheme"],
+            "light"
+        );
+
+        let light_res = handle_rpc_value_with_session(
+            &json!({"jsonrpc":"2.0","id":4,"method":"resources/read","params":{"uri":APP_URI}}),
+            &mut session,
+            &engine,
+            &html_loader,
+        )
+        .unwrap();
+        let light_html = light_res["result"]["contents"][0]["text"].as_str().unwrap();
+        assert!(light_html
+            .contains("data-theme=\"light\" style=\"background:#F8FAFD;color-scheme:light\""));
+        assert!(light_html.contains("<meta name=\"color-scheme\" content=\"light\">"));
+        assert!(light_html.contains("<body style=\"background:#F8FAFD\">"));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

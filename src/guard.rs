@@ -12,6 +12,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 pub const MIN_SLEEP_DEBOUNCE_SECS: f64 = 15.0;
+pub const LOCK_AUTO_SLEEP_DELAY_SECS: f64 = 4.0;
 pub const FALLBACK_REENFORCE_SECS: f64 = 300.0;
 pub const MAX_RESTORE_ATTEMPTS: u32 = 12;
 pub const POST_RESTORE_WATCH_SECS: f64 = 6.0;
@@ -24,6 +25,7 @@ pub struct GuardTickOutcome {
     pub changed: bool,
     pub fast_poll: bool,
     pub open_restoring: bool,
+    pub lock_sleeping: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -43,6 +45,7 @@ pub fn guard_wants_fast_poll(state: &GuardState, now: f64) -> bool {
     state.machine.last_lid == "closed"
         || state.machine.needs_restore
         || state.user_intent.user_target
+        || state.machine.locked_awake_since_ts > 0.0
         || in_post_restore_watch(state, now)
 }
 
@@ -51,6 +54,12 @@ pub fn guard_is_open_restoring(state: &GuardState, now: f64) -> bool {
         && (state.machine.needs_restore
             || state.user_intent.user_target
             || in_post_restore_watch(state, now))
+}
+
+pub fn guard_is_lock_sleeping(state: &GuardState, now: f64) -> bool {
+    state.machine.last_lid == "open"
+        && state.machine.locked_awake_since_ts > 0.0
+        && (now - state.machine.last_sleep_ts).max(0.0) + 5.0 >= MIN_SLEEP_DEBOUNCE_SECS
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -245,11 +254,14 @@ pub fn apply_user_brightness(
     apply_user_brightness_with_thermal(percent, closed, "nominal", state, display)
 }
 
-/// Evaluate one deterministic Display Guard tick (closed-lid sleep, wake-restore, and optional
-/// thermal cap) WITHOUT invoking blocking `pmset displaysleepnow` while holding `FileLock`.
-/// Callers MUST drop `FileLock` before executing `plan.sleep_display`.
+/// Evaluate one deterministic Display Guard tick (closed-lid sleep, wake-restore, lock-screen
+/// auto-sleep, and optional thermal cap) WITHOUT invoking blocking `pmset displaysleepnow` while
+/// holding `FileLock`. Callers MUST drop `FileLock` before executing `plan.sleep_display`.
+#[allow(clippy::too_many_arguments)]
 pub fn evaluate_guard_tick_plan(
     closed: Option<bool>,
+    screen_locked: Option<bool>,
+    lock_auto_sleep: bool,
     thermal_pressure: &str,
     thermal_cap_pct: u8,
     state: &GuardState,
@@ -288,6 +300,7 @@ pub fn evaluate_guard_tick_plan(
         next.machine.thermal_capped = false;
         next.machine.pre_thermal_brightness = None;
         next.machine.last_restore_ts = 0.0;
+        next.machine.locked_awake_since_ts = 0.0;
         next.user_intent.user_override_thermal = false;
 
         if !was_closed && !next.user_intent.user_target {
@@ -340,6 +353,7 @@ pub fn evaluate_guard_tick_plan(
 
     // Stage 1: Lid just opened or a deferred restore / user target is pending.
     if prev_lid == "closed" || needs_restore || next.user_intent.user_target {
+        next.machine.locked_awake_since_ts = 0.0;
         let user_target = next.user_intent.user_target;
         let saved = if next.user_intent.saved_brightness.is_finite() {
             next.user_intent.saved_brightness
@@ -560,6 +574,25 @@ pub fn evaluate_guard_tick_plan(
         }
     }
 
+    let any_awake = !builtins.is_empty()
+        && builtins
+            .iter()
+            .any(|&d| display.is_asleep(d) == Some(false));
+    let mut sleep_display = false;
+    if lock_auto_sleep && screen_locked == Some(true) && any_awake {
+        if next.machine.locked_awake_since_ts <= 0.0 || now < next.machine.locked_awake_since_ts {
+            next.machine.locked_awake_since_ts = now;
+        }
+        if (now - next.machine.locked_awake_since_ts) >= LOCK_AUTO_SLEEP_DELAY_SECS
+            && (now - next.machine.last_sleep_ts).max(0.0) >= MIN_SLEEP_DEBOUNCE_SECS
+        {
+            sleep_display = true;
+            next.machine.last_sleep_ts = now;
+        }
+    } else {
+        next.machine.locked_awake_since_ts = 0.0;
+    }
+
     next.machine.last_lid = "open".to_string();
     next.machine.needs_restore = false;
     next.machine.restore_attempts = 0;
@@ -567,7 +600,7 @@ pub fn evaluate_guard_tick_plan(
     GuardTickPlan {
         next,
         changed,
-        sleep_display: false,
+        sleep_display,
     }
 }
 
@@ -583,6 +616,8 @@ pub fn evaluate_guard_tick_with_thermal(
 ) -> (GuardState, bool) {
     let plan = evaluate_guard_tick_plan(
         closed,
+        None,
+        true,
         thermal_pressure,
         thermal_cap_pct,
         state,
@@ -648,6 +683,7 @@ pub fn run_guard_tick_locked(
                 changed: false,
                 fast_poll: false,
                 open_restoring: false,
+                lock_sleeping: false,
             });
         }
     };
@@ -658,14 +694,18 @@ pub fn run_guard_tick_locked(
                 changed: false,
                 fast_poll: false,
                 open_restoring: false,
+                lock_sleeping: false,
             });
         };
         let state = load_guard_state(data_dir);
         let pressure = probe.thermal_pressure_fast();
         let closed = probe.lid_closed_fast();
+        let screen_locked = probe.screen_locked_fast();
         let now = now_epoch_secs();
         let plan = evaluate_guard_tick_plan(
             closed,
+            screen_locked,
+            settings.lock_auto_sleep,
             &pressure,
             settings.thermal_bright_cap_pct,
             &state,
@@ -688,6 +728,7 @@ pub fn run_guard_tick_locked(
         changed: plan.changed,
         fast_poll: guard_wants_fast_poll(&plan.next, now),
         open_restoring: guard_is_open_restoring(&plan.next, now),
+        lock_sleeping: guard_is_lock_sleeping(&plan.next, now),
     })
 }
 
@@ -695,10 +736,10 @@ pub fn run_watch_once(data_dir: &Path) -> Result<(), String> {
     let probe = MacOsProbeBackend::default();
     let display = MacOsDisplayBackend;
     let mut outcome = run_guard_tick_locked(data_dir, &probe, &display)?;
-    // When invoked on lid open (e.g. via LaunchAgent), follow through display wake and the
-    // short post-restore clobber watch within the same run instead of waiting another 10s.
+    // When invoked on lid open or lock-screen auto-sleep (e.g. via LaunchAgent), follow through
+    // display wake / 4s lock-sleep within the same run instead of waiting for another interval.
     for _ in 0..12 {
-        if !outcome.open_restoring {
+        if !outcome.open_restoring && !outcome.lock_sleeping {
             break;
         }
         std::thread::sleep(Duration::from_millis(FAST_POLL_INTERVAL_MS));
@@ -1487,5 +1528,150 @@ mod tests {
         }
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn lock_auto_sleep_re_sleeps_locked_open_display_without_mutating_brightness() {
+        let disp = MockDisplay::new(0.72, false);
+        let mut st = GuardState::default();
+        st.user_intent.saved_brightness = 0.72;
+
+        // 1. Open + locked + awake -> starts 4s timer and requests fast poll (zero sleep yet)
+        let p1 = evaluate_guard_tick_plan(
+            Some(false),
+            Some(true),
+            true,
+            "nominal",
+            0,
+            &st,
+            100.0,
+            &disp,
+        );
+        assert!(p1.changed);
+        assert!(!p1.sleep_display);
+        assert_eq!(p1.next.machine.locked_awake_since_ts, 100.0);
+        assert!(guard_wants_fast_poll(&p1.next, 100.0));
+
+        // 2. Before 4.0s -> steady wait, zero disk churn, zero sleep
+        let p2 = evaluate_guard_tick_plan(
+            Some(false),
+            Some(true),
+            true,
+            "nominal",
+            0,
+            &p1.next,
+            102.5,
+            &disp,
+        );
+        assert!(!p2.changed);
+        assert!(!p2.sleep_display);
+
+        // 3. Unlocking before 4.0s cancels timer cleanly
+        let p_unlock = evaluate_guard_tick_plan(
+            Some(false),
+            Some(false),
+            true,
+            "nominal",
+            0,
+            &p2.next,
+            103.0,
+            &disp,
+        );
+        assert!(p_unlock.changed);
+        assert!(!p_unlock.sleep_display);
+        assert_eq!(p_unlock.next.machine.locked_awake_since_ts, 0.0);
+        assert!(!guard_wants_fast_poll(&p_unlock.next, 103.0));
+
+        // 4. Re-lock at 110.0 -> at 114.0 (>=4.0s and >=15.0s debounce) sleeps display ONLY (zero brightness write!)
+        let p_relock = evaluate_guard_tick_plan(
+            Some(false),
+            Some(true),
+            true,
+            "nominal",
+            0,
+            &p_unlock.next,
+            110.0,
+            &disp,
+        );
+        let p_sleep = evaluate_guard_tick_plan(
+            Some(false),
+            Some(true),
+            true,
+            "nominal",
+            0,
+            &p_relock.next,
+            114.0,
+            &disp,
+        );
+        assert!(p_sleep.sleep_display);
+        assert_eq!(p_sleep.next.machine.last_sleep_ts, 114.0);
+        assert!(!p_sleep.next.machine.needs_restore);
+        assert_eq!(p_sleep.next.user_intent.saved_brightness, 0.72);
+        let _ = disp.sleep_display_now();
+        assert!(disp.writes.lock().unwrap().is_empty());
+        assert_eq!(*disp.brightness.lock().unwrap(), Some(0.72));
+
+        // 5. Once display is asleep, locked_awake_since_ts resets to 0.0 and fast_poll stops
+        let p_asleep = evaluate_guard_tick_plan(
+            Some(false),
+            Some(true),
+            true,
+            "nominal",
+            0,
+            &p_sleep.next,
+            114.5,
+            &disp,
+        );
+        assert_eq!(p_asleep.next.machine.locked_awake_since_ts, 0.0);
+        assert!(!p_asleep.sleep_display);
+        assert!(!guard_wants_fast_poll(&p_asleep.next, 114.5));
+
+        // 6. Immediate re-wake at 118.0 respects 15s debounce until 129.0, and lockAutoSleep=false skips completely
+        *disp.asleep.lock().unwrap() = Some(false);
+        let p_disabled = evaluate_guard_tick_plan(
+            Some(false),
+            Some(true),
+            false,
+            "nominal",
+            0,
+            &p_asleep.next,
+            118.0,
+            &disp,
+        );
+        assert_eq!(p_disabled.next.machine.locked_awake_since_ts, 0.0);
+        assert!(!p_disabled.sleep_display);
+
+        let p_woke = evaluate_guard_tick_plan(
+            Some(false),
+            Some(true),
+            true,
+            "nominal",
+            0,
+            &p_asleep.next,
+            118.0,
+            &disp,
+        );
+        let p_debounced = evaluate_guard_tick_plan(
+            Some(false),
+            Some(true),
+            true,
+            "nominal",
+            0,
+            &p_woke.next,
+            122.5,
+            &disp,
+        );
+        assert!(!p_debounced.sleep_display);
+        let p_resleep = evaluate_guard_tick_plan(
+            Some(false),
+            Some(true),
+            true,
+            "nominal",
+            0,
+            &p_debounced.next,
+            129.0,
+            &disp,
+        );
+        assert!(p_resleep.sleep_display);
     }
 }

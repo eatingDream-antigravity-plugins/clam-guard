@@ -1,8 +1,9 @@
 // Debounced, single-flight, last-write-wins brightness controller for high-RTT links.
 export const BRIGHTNESS_DEBOUNCE_MS = 250;
+const NOOP = (): void => {};
 
 export const clampPercent = (v: unknown): number =>
-  Number.isFinite(Number(v)) ? Math.max(0, Math.min(100, Math.round(Number(v)))) : 0;
+  Number.isFinite(+(v as number)) ? Math.max(0, Math.min(100, Math.round(+(v as number)))) : 0;
 
 export interface BrightnessControllerOptions<TRes = unknown, TTimer = ReturnType<typeof setTimeout>> {
   setter: (percent: number) => Promise<TRes>;
@@ -27,35 +28,22 @@ export function createBrightnessController<TRes = unknown, TTimer = ReturnType<t
   debounceMs = BRIGHTNESS_DEBOUNCE_MS,
   setTimer = (f, m) => setTimeout(f, m) as unknown as TTimer,
   clearTimer = (i) => clearTimeout(i as unknown as ReturnType<typeof setTimeout>),
-  onOptimistic = () => {},
-  onCommit = () => {},
-  onRollback = () => {},
-  onSyncChange = () => {},
+  onOptimistic = NOOP,
+  onCommit = NOOP,
+  onRollback = NOOP,
+  onSyncChange = NOOP,
 }: BrightnessControllerOptions<TRes, TTimer>): BrightnessController {
-  let dead = false;
-  let busy = false;
-  let seq = 0;
-  let pend: number | null = null;
-  let tid: TTimer | null = null;
-
-  const clr = (): void => {
-    if (tid !== null) {
-      clearTimer(tid);
-      tid = null;
-    }
-  };
+  let dead = false, busy = false, seq = 0, pend: number | null = null, tid: TTimer | null = null;
+  const clr = (): void => { if (tid !== null) { clearTimer(tid); tid = null; } };
 
   async function flush(): Promise<void> {
     clr();
     if (dead || busy || pend === null) return;
-    busy = true;
-    onSyncChange(true);
+    busy = true; onSyncChange(true);
     try {
       while (!dead && pend !== null) {
         clr();
-        const t = pend;
-        const s = seq;
-        pend = null;
+        const t = pend, s = seq; pend = null;
         try {
           const r = await setter(t);
           if (!dead && s === seq && pend === null) onCommit(r, t);
@@ -76,24 +64,14 @@ export function createBrightnessController<TRes = unknown, TTimer = ReturnType<t
     schedule(pct: number, { immediate = false }: { immediate?: boolean } = {}): Promise<void> | undefined {
       if (dead) return;
       const t = clampPercent(pct);
-      seq += 1;
-      pend = t;
-      onOptimistic(t);
-      onSyncChange(true);
+      seq += 1; pend = t; onOptimistic(t); onSyncChange(true);
       if (immediate) return flush();
       clr();
-      tid = setTimer(() => {
-        tid = null;
-        void flush();
-      }, debounceMs);
+      tid = setTimer(() => { tid = null; void flush(); }, debounceMs);
       return;
     },
     flush,
     isSyncing: () => busy || pend !== null || tid !== null,
-    destroy(): void {
-      dead = true;
-      pend = null;
-      clr();
-    },
+    destroy(): void { dead = true; pend = null; clr(); },
   };
 }
