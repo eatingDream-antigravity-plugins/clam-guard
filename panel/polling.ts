@@ -258,9 +258,15 @@ export function createAdaptivePoller<
     },
     handleVisibilityChange(ov?: boolean): Promise<TRes | null> | void {
       if (dead) return;
-      const w = bg;
-      rec(ov);
-      if (!bg && w) return forceNow("visibility").catch(() => null);
+      bg = ov !== undefined ? !!ov : !!isHidden();
+      if (!bg) {
+        err = 0;
+        ew = null;
+        rec(false);
+        frT = now();
+        return trigger({ force: true, reason: "visibility" }).catch(() => null);
+      }
+      rec(true);
       if (en && !inF) sched();
       emit();
     },

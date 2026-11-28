@@ -102,6 +102,9 @@ fn cli_status_json_and_brightness_closed_lid_safe_target() {
         .env("MAC_CLAMSHELL_MOCK_POWER", "battery")
         .env("MAC_CLAMSHELL_MOCK_BATT", "18")
         .env("MAC_CLAMSHELL_MOCK_THERM", "ok")
+        .env("MAC_CLAMSHELL_MOCK_TEMP_C", "41.84")
+        .env("MAC_CLAMSHELL_MOCK_SCREEN_LOCKED", "true")
+        .env("MAC_CLAMSHELL_MOCK_DISPLAY_ASLEEP", "true")
         .env("MAC_CLAMSHELL_MOCK_BRIGHTNESS", "60")
         .output()
         .unwrap();
@@ -114,11 +117,38 @@ fn cli_status_json_and_brightness_closed_lid_safe_target() {
     assert_eq!(v["lidState"], "closed");
     assert_eq!(v["powerSource"], "battery");
     assert_eq!(v["batteryPct"], 18);
+    assert_eq!(v["temperatureC"], 41.8);
+    assert_eq!(v["screenLocked"], true);
+    assert_eq!(v["displayAsleep"], true);
     assert_eq!(v["policy"]["profile"], "eco");
     assert_eq!(v["policy"]["maxJobs"], 1);
     assert_eq!(v["display"]["available"], true);
     assert_eq!(v["display"]["savedPercent"], 60);
     assert_eq!(v["hash"].as_str().unwrap().len(), 16);
+
+    for (lang, expected_therm, expected_lock, expected_sleep) in [
+        ("zh-CN", "正常 · 41.8°C", "已锁屏", "已熄屏"),
+        ("en", "Nominal · 41.8°C", "Locked", "Screen Off"),
+    ] {
+        let txt_out = Command::new(bin_path())
+            .args(["status", "--data-dir"])
+            .arg(&dir)
+            .env("MAC_CLAMSHELL_LANG", lang)
+            .env("MAC_CLAMSHELL_MOCK_LID", "open")
+            .env("MAC_CLAMSHELL_MOCK_POWER", "ac")
+            .env("MAC_CLAMSHELL_MOCK_BATT", "92")
+            .env("MAC_CLAMSHELL_MOCK_THERM", "ok")
+            .env("MAC_CLAMSHELL_MOCK_TEMP_C", "41.8")
+            .env("MAC_CLAMSHELL_MOCK_SCREEN_LOCKED", "true")
+            .env("MAC_CLAMSHELL_MOCK_DISPLAY_ASLEEP", "true")
+            .output()
+            .unwrap();
+        assert!(txt_out.status.success());
+        let txt = String::from_utf8_lossy(&txt_out.stdout);
+        assert!(txt.contains(expected_therm), "lang={lang} txt={txt}");
+        assert!(txt.contains(expected_lock), "lang={lang} txt={txt}");
+        assert!(txt.contains(expected_sleep), "lang={lang} txt={txt}");
+    }
 
     // Setting brightness with --lid-state closed MUST only persist target (never flashes live screen)
     let br = Command::new(bin_path())
@@ -301,11 +331,28 @@ fn cli_hook_and_mcp_stdio_end_to_end() {
     assert!(html.contains("window.__MAC_CLAMSHELL_BOOT__="));
     assert!(!html.contains("/*__MAC_CLAMSHELL_BOOT__*/"));
 
+    // Wait briefly for the initial closed-lid guard tick fsync to settle so hash dedup is deterministic.
+    let guard_state_file = dir.join("display-guard-state.json");
+    let settle_deadline = Instant::now() + Duration::from_millis(400);
+    while !guard_state_file.exists() && Instant::now() < settle_deadline {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+
     let panel = rpc(
         4,
         "tools/call",
         json!({"name": "clamshell_panel", "arguments": {}}),
     );
+    let sc_panel = &panel["result"]["structuredContent"];
+    assert_eq!(sc_panel["fromCache"], false);
+    assert_eq!(sc_panel["stale"], false);
+    assert_eq!(sc_panel["temperatureC"], 41.8);
+    assert_eq!(sc_panel["screenLocked"], false);
+    assert_eq!(sc_panel["displayAsleep"], true);
+    assert!(panel["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("Nominal · 41.8°C"));
     let fan = &panel["result"]["structuredContent"]["fan"];
     assert_eq!(fan["controller"], "Macs Fan Control");
     assert_eq!(fan["ownershipMode"], "yield");
@@ -326,6 +373,16 @@ fn cli_hook_and_mcp_stdio_end_to_end() {
     );
     assert_eq!(dedup["result"]["structuredContent"]["unchanged"], true);
 
+    let warm_res = rpc(
+        40,
+        "resources/read",
+        json!({"uri": "ui://mac-clamshell-mcp/panel"}),
+    );
+    let warm_html = warm_res["result"]["contents"][0]["text"].as_str().unwrap();
+    assert!(warm_html.contains("\"fromCache\":true"));
+    assert!(warm_html.contains("\"stale\":false"));
+    assert!(warm_html.contains("\"temperatureC\":41.8"));
+
     let br = rpc(
         6,
         "tools/call",
@@ -343,11 +400,15 @@ fn cli_hook_and_mcp_stdio_end_to_end() {
     let cfg = rpc(
         7,
         "tools/call",
-        json!({"name": "clamshell_configure", "arguments": {"modeOverride": "utility"}}),
+        json!({"name": "clamshell_configure", "arguments": {"modeOverride": "utility", "dismissed_confirms": ["mac_lock", "mac_guard"]}}),
     );
     assert_eq!(
         cfg["result"]["structuredContent"]["policy"]["profile"],
         "utility"
+    );
+    assert_eq!(
+        cfg["result"]["structuredContent"]["settings"]["dismissedConfirms"],
+        json!(["mac_lock", "mac_guard"])
     );
 
     let cfg_hash = cfg["result"]["structuredContent"]["hash"]

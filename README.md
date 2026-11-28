@@ -38,7 +38,7 @@ Clam Guard keeps a MacBook awake with the screen dark when you close the lid, an
 | **Cooler closed-lid builds** | Automatically caps CPU priority and parallel jobs based on lid state, AC vs. battery, and macOS thermal pressure—and stays completely silent when your Mac is open and cool. |
 | **External-display-safe lid guard** | Puts the built-in display to sleep when you close the lid undocked and restores your brightness when you open it; stays out of the way of external monitors when docked. |
 | **Safe brightness & one-click lock** | Adjust built-in display brightness from the panel or agent (queued safely while closed so the panel never wakes in a bag) and lock the screen without pausing background tasks. |
-| **Read-only fan visibility** | See live fan RPM and whether macOS or a fan app (`Macs Fan Control`, `TG Pro`, `smcFanControl`) is in charge—with zero SMC writes. |
+| **Read-only thermal & fan telemetry** | Live SoC temperature (`°C` even when nominal), session lock, display sleep state, fan RPM, and whether macOS or a fan app (`Macs Fan Control`, `TG Pro`, `smcFanControl`) is in charge—with zero SMC writes. |
 | **Native Rust, zero `sudo`** | Single local binary for Apple Silicon and Intel Macs with zero outbound network calls and owner-only (`0600`) local settings. |
 
 | Profile | Trigger | Effect |

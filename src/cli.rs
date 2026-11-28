@@ -5,7 +5,9 @@ use crate::launchagent::{
     guard_service_status, install_launchagent, uninstall_launchagent, DEFAULT_GUARD_INTERVAL_SECS,
 };
 use crate::mcp::server::serve_stdio;
-use crate::mcp::telemetry::{format_fan, TelemetryEngine};
+use crate::mcp::telemetry::{
+    format_display_asleep, format_fan, format_screen_locked, TelemetryEngine,
+};
 use crate::platform::display_ffi::{DisplayBackend, MacOsDisplayBackend};
 use crate::platform::fan::MacOsFanSensorSource;
 use crate::platform::macos::{MacOsProbeBackend, ProbeBackend};
@@ -51,7 +53,7 @@ COMMANDS:
   --help, -h       Print help";
 
 const USAGE_ZH: &str = "\
-Clam Guard —— 合盖时让 Mac 保持凉爽、屏幕不亮。
+Clam Guard —— 合盖保持唤醒与熄屏，自动控温限流。
 
 用法：
   mac-clamshell-mcp <命令> [选项]
@@ -235,9 +237,12 @@ fn cmd_status(args: &[String]) -> i32 {
     let therm_str = format_thermal(
         &s.thermal_state,
         &s.thermal_pressure,
+        s.temperature_c,
         s.cpu_speed_limit_pct,
         lang,
     );
+    let lock_str = format_screen_locked(s.screen_locked, lang);
+    let disp_power_str = format_display_asleep(s.display_asleep, lang);
     let topo_str = format_topology(&s.cpu_topology, lang);
     let prof_str = format_profile(&s.policy, &s.cpu_topology, lang);
     let tp = if s.policy.taskpolicy.is_empty() {
@@ -255,27 +260,28 @@ fn cmd_status(args: &[String]) -> i32 {
                     } else {
                         String::new()
                     };
-                    let panel_state = if s.display.internal_offline {
-                        "屏幕已关"
-                    } else if s.display.confirmed_asleep {
-                        "屏幕已熄"
+                    let panel_state = if s.display.internal_offline
+                        || s.display.confirmed_asleep
+                        || s.display_asleep == Some(true)
+                    {
+                        "已熄屏"
                     } else {
-                        "屏幕亮着"
+                        "亮屏中"
                     };
                     format!(
                         "已合盖（{panel_state}{ext}），唤醒后恢复 {}%",
                         s.display.saved_percent.unwrap_or(20)
                     )
-                } else if s.display.confirmed_asleep {
+                } else if s.display.confirmed_asleep || s.display_asleep == Some(true) {
                     format!(
-                        "屏幕已熄，唤醒后恢复 {}%",
+                        "已熄屏，唤醒后恢复 {}%",
                         s.display.saved_percent.or(s.display.percent).unwrap_or(20)
                     )
                 } else {
-                    format!("{}%（亮着）", s.display.percent.unwrap_or(0))
+                    format!("{}%（亮屏中）", s.display.percent.unwrap_or(0))
                 }
             } else {
-                "没有内建屏幕".to_string()
+                "无内建显示器".to_string()
             };
             let lpm_zh = match s.low_power_mode.as_str() {
                 "1" => "开",
@@ -285,7 +291,7 @@ fn cmd_status(args: &[String]) -> i32 {
             let guard_zh = match s.guard_status.as_str() {
                 "protecting" => "保护中",
                 "thermal_cap" => "屏幕：高温降亮",
-                "armed" => "后台运行中",
+                "armed" => "运行中",
                 "paused" => "已暂停",
                 _ => "空闲（在 Antigravity 打开时自动启用）",
             };
@@ -297,6 +303,8 @@ fn cmd_status(args: &[String]) -> i32 {
 
             println!("Clam Guard 状态");
             println!("  机盖状态   : {}", format_lid(&s.lid_state, lang));
+            println!("  屏幕状态   : {disp_power_str}");
+            println!("  锁屏状态   : {lock_str}");
             println!(
                 "  电源       : {}",
                 format_power(&s.power_source, s.battery_pct, lang)
@@ -306,9 +314,9 @@ fn cmd_status(args: &[String]) -> i32 {
             println!("  低电量模式 : {lpm_zh}");
             println!("  内建屏幕   : {disp_str}");
             println!("  合盖守护   : {guard_zh}");
-            println!("  处理器     : {topo_str}");
+            println!("  CPU        : {topo_str}");
             println!(
-                "  当前模式   : {} [{src_zh}] — {prof_str}",
+                "  性能模式   : {} [{src_zh}] — {prof_str}",
                 s.policy.profile
             );
             println!(
@@ -324,27 +332,28 @@ fn cmd_status(args: &[String]) -> i32 {
                     } else {
                         String::new()
                     };
-                    let panel_state = if s.display.internal_offline {
-                        "screen off"
-                    } else if s.display.confirmed_asleep {
-                        "screen asleep"
+                    let panel_state = if s.display.internal_offline
+                        || s.display.confirmed_asleep
+                        || s.display_asleep == Some(true)
+                    {
+                        "Screen Off"
                     } else {
-                        "screen on"
+                        "Screen On"
                     };
                     format!(
-                        "closed ({panel_state}{ext}), wakes at {}%",
+                        "closed ({panel_state}{ext}), restores {}% on wake",
                         s.display.saved_percent.unwrap_or(20)
                     )
-                } else if s.display.confirmed_asleep {
+                } else if s.display.confirmed_asleep || s.display_asleep == Some(true) {
                     format!(
-                        "screen asleep, wakes at {}%",
+                        "Screen Off, restores {}% on wake",
                         s.display.saved_percent.or(s.display.percent).unwrap_or(20)
                     )
                 } else {
-                    format!("{}% (screen on)", s.display.percent.unwrap_or(0))
+                    format!("{}% (Screen On)", s.display.percent.unwrap_or(0))
                 }
             } else {
-                "no built-in screen".to_string()
+                "no built-in display".to_string()
             };
             let lpm_en = match s.low_power_mode.as_str() {
                 "1" => "on",
@@ -354,21 +363,23 @@ fn cmd_status(args: &[String]) -> i32 {
             let guard_en = match s.guard_status.as_str() {
                 "protecting" => "protecting",
                 "thermal_cap" => "Screen: dimmed for heat",
-                "armed" => "on",
+                "armed" => "active",
                 "paused" => "paused",
                 _ => "idle",
             };
 
             println!("Clam Guard Status");
             println!("  Lid State      : {}", format_lid(&s.lid_state, lang));
+            println!("  Display Power  : {disp_power_str}");
+            println!("  Screen Lock    : {lock_str}");
             println!(
                 "  Power Source   : {}",
                 format_power(&s.power_source, s.battery_pct, lang)
             );
-            println!("  Heat           : {therm_str}");
+            println!("  Thermal        : {therm_str}");
             println!("  Fans           : {}", format_fan(&s.fan, lang));
             println!("  Low Power Mode : {lpm_en}");
-            println!("  Screen         : {disp_str}");
+            println!("  Built-in Screen: {disp_str}");
             println!("  Lid Guard      : {guard_en}");
             println!("  CPU            : {topo_str}");
             println!(

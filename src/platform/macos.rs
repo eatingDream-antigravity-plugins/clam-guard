@@ -54,6 +54,9 @@ pub struct HardwareProbe {
     pub battery_detail: String,
     pub thermal_state: String,
     pub thermal_pressure: String,
+    pub temperature_c: Option<f64>,
+    pub screen_locked: Option<bool>,
+    pub display_asleep: Option<bool>,
     pub cpu_speed_limit_pct: Option<u32>,
     pub low_power_mode: String,
     pub memory: MemorySummary,
@@ -67,6 +70,9 @@ pub trait ProbeBackend: Send + Sync {
     fn probe_hardware(&self) -> HardwareProbe;
     fn probe_hardware_fresh(&self) -> HardwareProbe {
         self.probe_hardware()
+    }
+    fn probe_hardware_live_fast(&self) -> HardwareProbe {
+        self.probe_hardware_fresh()
     }
     /// Uncached lid probe for display write decisions.
     fn lid_closed_fast(&self) -> Option<bool>;
@@ -340,8 +346,7 @@ pub fn parse_low_power_mode(out: &str) -> String {
     "unknown".to_string()
 }
 
-#[cfg(target_os = "macos")]
-fn round1(v: f64) -> f64 {
+pub fn round1(v: f64) -> f64 {
     (v * 10.0).round() / 10.0
 }
 
@@ -607,9 +612,16 @@ mod native {
         }
     }
 
+    type IoRegistryGetRootEntryFn = unsafe extern "C" fn(main_port: u32) -> u32;
     type IoServiceMatchingFn = unsafe extern "C" fn(name: *const libc::c_char) -> *mut libc::c_void;
     type IoServiceGetMatchingServiceFn =
         unsafe extern "C" fn(main_port: u32, matching: *mut libc::c_void) -> u32;
+    type IoServiceGetMatchingServicesFn = unsafe extern "C" fn(
+        main_port: u32,
+        matching: *mut libc::c_void,
+        existing: *mut u32,
+    ) -> i32;
+    type IoIteratorNextFn = unsafe extern "C" fn(iterator: u32) -> u32;
     type IoRegistryEntryCreateCfPropertyFn = unsafe extern "C" fn(
         entry: u32,
         key: *const libc::c_void,
@@ -617,29 +629,154 @@ mod native {
         options: u32,
     ) -> *const libc::c_void;
     type IoObjectReleaseFn = unsafe extern "C" fn(object: u32) -> i32;
+    type IoServiceOpenFn =
+        unsafe extern "C" fn(service: u32, task: u32, conn_type: u32, conn: *mut u32) -> i32;
+    type IoServiceCloseFn = unsafe extern "C" fn(conn: u32) -> i32;
+    type IoConnectCallStructMethodFn = unsafe extern "C" fn(
+        conn: u32,
+        selector: u32,
+        input: *const libc::c_void,
+        input_size: usize,
+        output: *mut libc::c_void,
+        output_size: *mut usize,
+    ) -> i32;
+    type IoPsCopyPowerSourcesInfoFn = unsafe extern "C" fn() -> *const libc::c_void;
+    type IoPsCopyPowerSourcesListFn =
+        unsafe extern "C" fn(blob: *const libc::c_void) -> *const libc::c_void;
+    type IoPsGetPowerSourceDescriptionFn = unsafe extern "C" fn(
+        blob: *const libc::c_void,
+        ps: *const libc::c_void,
+    ) -> *const libc::c_void;
+    type IoPsGetProvidingPowerSourceTypeFn =
+        unsafe extern "C" fn(blob: *const libc::c_void) -> *const libc::c_void;
+    type IoHidEventSystemClientCreateFn =
+        unsafe extern "C" fn(allocator: *const libc::c_void) -> *const libc::c_void;
+    type IoHidEventSystemClientSetMatchingFn =
+        unsafe extern "C" fn(client: *const libc::c_void, matching: *const libc::c_void);
+    type IoHidEventSystemClientCopyServicesFn =
+        unsafe extern "C" fn(client: *const libc::c_void) -> *const libc::c_void;
+    type IoHidServiceClientCopyPropertyFn = unsafe extern "C" fn(
+        service: *const libc::c_void,
+        key: *const libc::c_void,
+    ) -> *const libc::c_void;
+    type IoHidServiceClientCopyEventFn = unsafe extern "C" fn(
+        service: *const libc::c_void,
+        event_type: i64,
+        options: i32,
+        timeout: i64,
+    ) -> *const libc::c_void;
+    type IoHidEventGetFloatValueFn =
+        unsafe extern "C" fn(event: *const libc::c_void, field: u32) -> f64;
+
     type CfStringCreateWithCStringFn = unsafe extern "C" fn(
         alloc: *const libc::c_void,
         c_str: *const libc::c_char,
         encoding: u32,
     ) -> *const libc::c_void;
+    type CfStringGetCStringFn = unsafe extern "C" fn(
+        the_string: *const libc::c_void,
+        buffer: *mut libc::c_char,
+        buffer_size: isize,
+        encoding: u32,
+    ) -> u8;
     type CfGetTypeIdFn = unsafe extern "C" fn(cf: *const libc::c_void) -> usize;
-    type CfBooleanGetTypeIdFn = unsafe extern "C" fn() -> usize;
+    type CfTypeIdFn = unsafe extern "C" fn() -> usize;
     type CfBooleanGetValueFn = unsafe extern "C" fn(boolean: *const libc::c_void) -> u8;
+    type CfNumberCreateFn = unsafe extern "C" fn(
+        alloc: *const libc::c_void,
+        the_type: isize,
+        value_ptr: *const libc::c_void,
+    ) -> *const libc::c_void;
+    type CfNumberGetValueFn = unsafe extern "C" fn(
+        number: *const libc::c_void,
+        the_type: isize,
+        value_ptr: *mut libc::c_void,
+    ) -> u8;
+    type CfArrayGetCountFn = unsafe extern "C" fn(the_array: *const libc::c_void) -> isize;
+    type CfArrayGetValueAtIndexFn =
+        unsafe extern "C" fn(the_array: *const libc::c_void, idx: isize) -> *const libc::c_void;
+    type CfDictionaryCreateFn = unsafe extern "C" fn(
+        alloc: *const libc::c_void,
+        keys: *const *const libc::c_void,
+        values: *const *const libc::c_void,
+        num_values: isize,
+        key_callbacks: *const libc::c_void,
+        value_callbacks: *const libc::c_void,
+    ) -> *const libc::c_void;
+    type CfDictionaryGetValueFn = unsafe extern "C" fn(
+        the_dict: *const libc::c_void,
+        key: *const libc::c_void,
+    ) -> *const libc::c_void;
     type CfReleaseFn = unsafe extern "C" fn(cf: *const libc::c_void);
 
-    struct IoKitApi {
-        service_matching: IoServiceMatchingFn,
-        get_matching_service: IoServiceGetMatchingServiceFn,
-        create_cf_property: IoRegistryEntryCreateCfPropertyFn,
-        object_release: IoObjectReleaseFn,
-        cf_get_type_id: CfGetTypeIdFn,
-        cf_boolean_type_id: CfBooleanGetTypeIdFn,
-        cf_boolean_get_value: CfBooleanGetValueFn,
-        cf_release: CfReleaseFn,
-        clamshell_key: *const libc::c_void,
+    struct HidTempApi {
+        create_client: IoHidEventSystemClientCreateFn,
+        set_matching: IoHidEventSystemClientSetMatchingFn,
+        copy_services: IoHidEventSystemClientCopyServicesFn,
+        copy_property: IoHidServiceClientCopyPropertyFn,
+        copy_event: IoHidServiceClientCopyEventFn,
+        get_float: IoHidEventGetFloatValueFn,
+        matching_dict: *const libc::c_void,
     }
 
-    // Immutable CFStringRef + loaded system framework function pointers are safe to share.
+    struct SmcTempApi {
+        service_open: IoServiceOpenFn,
+        service_close: IoServiceCloseFn,
+        call_struct: IoConnectCallStructMethodFn,
+        mach_task_self_ptr: *const u32,
+    }
+
+    struct PowerSourcesApi {
+        copy_info: IoPsCopyPowerSourcesInfoFn,
+        copy_list: IoPsCopyPowerSourcesListFn,
+        get_desc: IoPsGetPowerSourceDescriptionFn,
+        get_type: IoPsGetProvidingPowerSourceTypeFn,
+    }
+
+    struct IoKitApi {
+        get_root_entry: IoRegistryGetRootEntryFn,
+        service_matching: IoServiceMatchingFn,
+        service_name_matching: IoServiceMatchingFn,
+        get_matching_service: IoServiceGetMatchingServiceFn,
+        get_matching_services: IoServiceGetMatchingServicesFn,
+        iterator_next: IoIteratorNextFn,
+        create_cf_property: IoRegistryEntryCreateCfPropertyFn,
+        object_release: IoObjectReleaseFn,
+        cf_str_get_cstring: CfStringGetCStringFn,
+        cf_get_type_id: CfGetTypeIdFn,
+        cf_boolean_type_id: CfTypeIdFn,
+        cf_boolean_get_value: CfBooleanGetValueFn,
+        cf_number_type_id: CfTypeIdFn,
+        cf_number_get_value: CfNumberGetValueFn,
+        cf_string_type_id: CfTypeIdFn,
+        cf_array_type_id: CfTypeIdFn,
+        cf_array_get_count: CfArrayGetCountFn,
+        cf_array_get_value: CfArrayGetValueAtIndexFn,
+        cf_dict_type_id: CfTypeIdFn,
+        cf_dict_get_value: CfDictionaryGetValueFn,
+        cf_release: CfReleaseFn,
+        clamshell_key: *const libc::c_void,
+        causes_sleep_key: *const libc::c_void,
+        console_users_key: *const libc::c_void,
+        screen_locked_key: *const libc::c_void,
+        on_console_key: *const libc::c_void,
+        login_done_key: *const libc::c_void,
+        normal_mode_key: *const libc::c_void,
+        io_pm_key: *const libc::c_void,
+        dev_power_key: *const libc::c_void,
+        cur_power_key: *const libc::c_void,
+        product_key: *const libc::c_void,
+        batt_temp_key: *const libc::c_void,
+        virt_temp_key: *const libc::c_void,
+        ps_cur_cap_key: *const libc::c_void,
+        ps_max_cap_key: *const libc::c_void,
+        ps_is_charging_key: *const libc::c_void,
+        ps_api: Option<PowerSourcesApi>,
+        hid_api: Option<HidTempApi>,
+        smc_api: Option<SmcTempApi>,
+    }
+
+    // Immutable CFStringRef/CFDictionaryRef + loaded system framework function pointers are safe to share.
     unsafe impl Send for IoKitApi {}
     unsafe impl Sync for IoKitApi {}
 
@@ -655,6 +792,7 @@ mod native {
 
     fn iokit_api() -> Option<&'static IoKitApi> {
         const K_CF_STRING_ENCODING_UTF8: u32 = 0x0800_0100;
+        const K_CF_NUMBER_SINT32_TYPE: isize = 3;
         static API: OnceLock<Option<IoKitApi>> = OnceLock::new();
         API.get_or_init(|| unsafe {
             let iokit_path =
@@ -668,13 +806,28 @@ mod native {
             if iokit.is_null() || cf.is_null() {
                 return None;
             }
+            let get_root_entry = std::mem::transmute::<*mut libc::c_void, IoRegistryGetRootEntryFn>(
+                load_sym(iokit, "IORegistryGetRootEntry")?,
+            );
             let service_matching = std::mem::transmute::<*mut libc::c_void, IoServiceMatchingFn>(
                 load_sym(iokit, "IOServiceMatching")?,
             );
+            let service_name_matching =
+                std::mem::transmute::<*mut libc::c_void, IoServiceMatchingFn>(load_sym(
+                    iokit,
+                    "IOServiceNameMatching",
+                )?);
             let get_matching_service = std::mem::transmute::<
                 *mut libc::c_void,
                 IoServiceGetMatchingServiceFn,
             >(load_sym(iokit, "IOServiceGetMatchingService")?);
+            let get_matching_services = std::mem::transmute::<
+                *mut libc::c_void,
+                IoServiceGetMatchingServicesFn,
+            >(load_sym(iokit, "IOServiceGetMatchingServices")?);
+            let iterator_next = std::mem::transmute::<*mut libc::c_void, IoIteratorNextFn>(
+                load_sym(iokit, "IOIteratorNext")?,
+            );
             let create_cf_property = std::mem::transmute::<
                 *mut libc::c_void,
                 IoRegistryEntryCreateCfPropertyFn,
@@ -686,47 +839,301 @@ mod native {
                 *mut libc::c_void,
                 CfStringCreateWithCStringFn,
             >(load_sym(cf, "CFStringCreateWithCString")?);
+            let cf_str_get_cstring = std::mem::transmute::<*mut libc::c_void, CfStringGetCStringFn>(
+                load_sym(cf, "CFStringGetCString")?,
+            );
             let cf_get_type_id = std::mem::transmute::<*mut libc::c_void, CfGetTypeIdFn>(
                 load_sym(cf, "CFGetTypeID")?,
             );
-            let cf_boolean_type_id =
-                std::mem::transmute::<*mut libc::c_void, CfBooleanGetTypeIdFn>(load_sym(
-                    cf,
-                    "CFBooleanGetTypeID",
-                )?);
+            let cf_boolean_type_id = std::mem::transmute::<*mut libc::c_void, CfTypeIdFn>(
+                load_sym(cf, "CFBooleanGetTypeID")?,
+            );
             let cf_boolean_get_value =
                 std::mem::transmute::<*mut libc::c_void, CfBooleanGetValueFn>(load_sym(
                     cf,
                     "CFBooleanGetValue",
                 )?);
+            let cf_number_type_id = std::mem::transmute::<*mut libc::c_void, CfTypeIdFn>(
+                load_sym(cf, "CFNumberGetTypeID")?,
+            );
+            let cf_number_create = std::mem::transmute::<*mut libc::c_void, CfNumberCreateFn>(
+                load_sym(cf, "CFNumberCreate")?,
+            );
+            let cf_number_get_value = std::mem::transmute::<*mut libc::c_void, CfNumberGetValueFn>(
+                load_sym(cf, "CFNumberGetValue")?,
+            );
+            let cf_string_type_id = std::mem::transmute::<*mut libc::c_void, CfTypeIdFn>(
+                load_sym(cf, "CFStringGetTypeID")?,
+            );
+            let cf_array_type_id = std::mem::transmute::<*mut libc::c_void, CfTypeIdFn>(load_sym(
+                cf,
+                "CFArrayGetTypeID",
+            )?);
+            let cf_array_get_count = std::mem::transmute::<*mut libc::c_void, CfArrayGetCountFn>(
+                load_sym(cf, "CFArrayGetCount")?,
+            );
+            let cf_array_get_value =
+                std::mem::transmute::<*mut libc::c_void, CfArrayGetValueAtIndexFn>(load_sym(
+                    cf,
+                    "CFArrayGetValueAtIndex",
+                )?);
+            let cf_dict_type_id = std::mem::transmute::<*mut libc::c_void, CfTypeIdFn>(load_sym(
+                cf,
+                "CFDictionaryGetTypeID",
+            )?);
+            let cf_dict_create = std::mem::transmute::<*mut libc::c_void, CfDictionaryCreateFn>(
+                load_sym(cf, "CFDictionaryCreate")?,
+            );
+            let cf_dict_get_value =
+                std::mem::transmute::<*mut libc::c_void, CfDictionaryGetValueFn>(load_sym(
+                    cf,
+                    "CFDictionaryGetValue",
+                )?);
             let cf_release = std::mem::transmute::<*mut libc::c_void, CfReleaseFn>(load_sym(
                 cf,
                 "CFRelease",
             )?);
-            let key_c = CString::new("AppleClamshellState").ok()?;
-            let clamshell_key = cf_str_create(std::ptr::null(), key_c.as_ptr(), K_CF_STRING_ENCODING_UTF8);
-            if clamshell_key.is_null() {
-                return None;
-            }
+
+            let mk_str = |s: &str| -> Option<*const libc::c_void> {
+                let c = CString::new(s).ok()?;
+                let p = cf_str_create(std::ptr::null(), c.as_ptr(), K_CF_STRING_ENCODING_UTF8);
+                (!p.is_null()).then_some(p)
+            };
+
+            let clamshell_key = mk_str("AppleClamshellState")?;
+            let causes_sleep_key = mk_str("AppleClamshellCausesSleep")?;
+            let console_users_key = mk_str("IOConsoleUsers")?;
+            let screen_locked_key = mk_str("CGSSessionScreenIsLocked")?;
+            let on_console_key = mk_str("kCGSSessionOnConsoleKey")?;
+            let login_done_key = mk_str("kCGSessionLoginDoneKey")?;
+            let normal_mode_key = mk_str("NormalModeActive")?;
+            let io_pm_key = mk_str("IOPowerManagement")?;
+            let dev_power_key = mk_str("DevicePowerState")?;
+            let cur_power_key = mk_str("CurrentPowerState")?;
+            let product_key = mk_str("Product")?;
+            let batt_temp_key = mk_str("Temperature")?;
+            let virt_temp_key = mk_str("VirtualTemperature")?;
+            let ps_cur_cap_key = mk_str("Current Capacity")?;
+            let ps_max_cap_key = mk_str("Max Capacity")?;
+            let ps_is_charging_key = mk_str("Is Charging")?;
+
+            let ps_api = (|| {
+                Some(PowerSourcesApi {
+                    copy_info: std::mem::transmute::<*mut libc::c_void, IoPsCopyPowerSourcesInfoFn>(
+                        load_sym(iokit, "IOPSCopyPowerSourcesInfo")?,
+                    ),
+                    copy_list: std::mem::transmute::<*mut libc::c_void, IoPsCopyPowerSourcesListFn>(
+                        load_sym(iokit, "IOPSCopyPowerSourcesList")?,
+                    ),
+                    get_desc: std::mem::transmute::<
+                        *mut libc::c_void,
+                        IoPsGetPowerSourceDescriptionFn,
+                    >(load_sym(
+                        iokit,
+                        "IOPSGetPowerSourceDescription",
+                    )?),
+                    get_type: std::mem::transmute::<
+                        *mut libc::c_void,
+                        IoPsGetProvidingPowerSourceTypeFn,
+                    >(load_sym(
+                        iokit,
+                        "IOPSGetProvidingPowerSourceType",
+                    )?),
+                })
+            })();
+
+            let hid_api = (|| {
+                let create_client = std::mem::transmute::<
+                    *mut libc::c_void,
+                    IoHidEventSystemClientCreateFn,
+                >(load_sym(iokit, "IOHIDEventSystemClientCreate")?);
+                let set_matching = std::mem::transmute::<
+                    *mut libc::c_void,
+                    IoHidEventSystemClientSetMatchingFn,
+                >(load_sym(
+                    iokit,
+                    "IOHIDEventSystemClientSetMatching",
+                )?);
+                let copy_services = std::mem::transmute::<
+                    *mut libc::c_void,
+                    IoHidEventSystemClientCopyServicesFn,
+                >(load_sym(
+                    iokit,
+                    "IOHIDEventSystemClientCopyServices",
+                )?);
+                let copy_property = std::mem::transmute::<
+                    *mut libc::c_void,
+                    IoHidServiceClientCopyPropertyFn,
+                >(load_sym(iokit, "IOHIDServiceClientCopyProperty")?);
+                let copy_event = std::mem::transmute::<
+                    *mut libc::c_void,
+                    IoHidServiceClientCopyEventFn,
+                >(load_sym(iokit, "IOHIDServiceClientCopyEvent")?);
+                let get_float = std::mem::transmute::<*mut libc::c_void, IoHidEventGetFloatValueFn>(
+                    load_sym(iokit, "IOHIDEventGetFloatValue")?,
+                );
+                let key_cbs = load_sym(cf, "kCFTypeDictionaryKeyCallBacks")?;
+                let val_cbs = load_sym(cf, "kCFTypeDictionaryValueCallBacks")?;
+                let page_k = mk_str("PrimaryUsagePage")?;
+                let usage_k = mk_str("PrimaryUsage")?;
+                let page_val: i32 = 0xff00; // kHIDPage_AppleVendor
+                let usage_val: i32 = 0x0005; // kHIDUsage_AppleVendor_TemperatureSensor
+                let page_n = cf_number_create(
+                    std::ptr::null(),
+                    K_CF_NUMBER_SINT32_TYPE,
+                    (&raw const page_val).cast(),
+                );
+                let usage_n = cf_number_create(
+                    std::ptr::null(),
+                    K_CF_NUMBER_SINT32_TYPE,
+                    (&raw const usage_val).cast(),
+                );
+                if page_n.is_null() || usage_n.is_null() {
+                    if !page_n.is_null() {
+                        cf_release(page_n);
+                    }
+                    if !usage_n.is_null() {
+                        cf_release(usage_n);
+                    }
+                    cf_release(page_k);
+                    cf_release(usage_k);
+                    return None;
+                }
+                let keys = [page_k, usage_k];
+                let vals = [page_n, usage_n];
+                let matching_dict = cf_dict_create(
+                    std::ptr::null(),
+                    keys.as_ptr(),
+                    vals.as_ptr(),
+                    2,
+                    key_cbs,
+                    val_cbs,
+                );
+                cf_release(page_n);
+                cf_release(usage_n);
+                cf_release(page_k);
+                cf_release(usage_k);
+                if matching_dict.is_null() {
+                    return None;
+                }
+                Some(HidTempApi {
+                    create_client,
+                    set_matching,
+                    copy_services,
+                    copy_property,
+                    copy_event,
+                    get_float,
+                    matching_dict,
+                })
+            })();
+
+            let smc_api = (|| {
+                let service_open = std::mem::transmute::<*mut libc::c_void, IoServiceOpenFn>(
+                    load_sym(iokit, "IOServiceOpen")?,
+                );
+                let service_close = std::mem::transmute::<*mut libc::c_void, IoServiceCloseFn>(
+                    load_sym(iokit, "IOServiceClose")?,
+                );
+                let call_struct = std::mem::transmute::<
+                    *mut libc::c_void,
+                    IoConnectCallStructMethodFn,
+                >(load_sym(iokit, "IOConnectCallStructMethod")?);
+                let mach_task_self_ptr = load_sym(libc::RTLD_DEFAULT, "mach_task_self_")? as *const u32;
+                Some(SmcTempApi {
+                    service_open,
+                    service_close,
+                    call_struct,
+                    mach_task_self_ptr,
+                })
+            })();
+
             Some(IoKitApi {
+                get_root_entry,
                 service_matching,
+                service_name_matching,
                 get_matching_service,
+                get_matching_services,
+                iterator_next,
                 create_cf_property,
                 object_release,
+                cf_str_get_cstring,
                 cf_get_type_id,
                 cf_boolean_type_id,
                 cf_boolean_get_value,
+                cf_number_type_id,
+                cf_number_get_value,
+                cf_string_type_id,
+                cf_array_type_id,
+                cf_array_get_count,
+                cf_array_get_value,
+                cf_dict_type_id,
+                cf_dict_get_value,
                 cf_release,
                 clamshell_key,
+                causes_sleep_key,
+                console_users_key,
+                screen_locked_key,
+                on_console_key,
+                login_done_key,
+                normal_mode_key,
+                io_pm_key,
+                dev_power_key,
+                cur_power_key,
+                product_key,
+                batt_temp_key,
+                virt_temp_key,
+                ps_cur_cap_key,
+                ps_max_cap_key,
+                ps_is_charging_key,
+                ps_api,
+                hid_api,
+                smc_api,
             })
         })
         .as_ref()
     }
 
-    /// Native sub-millisecond `AppleClamshellState` read via IOKit (`IOPMrootDomain`).
-    /// Returns `Some(Some(closed))` on MacBooks, `Some(None)` on desktop Macs without a lid sensor,
-    /// or `None` if IOKit FFI could not be queried (caller falls back to `/usr/sbin/ioreg`).
-    pub fn lid_closed_iokit() -> Option<Option<bool>> {
+    impl IoKitApi {
+        unsafe fn cf_bool(&self, val: *const libc::c_void) -> Option<bool> {
+            if val.is_null() || (self.cf_get_type_id)(val) != (self.cf_boolean_type_id)() {
+                None
+            } else {
+                Some((self.cf_boolean_get_value)(val) != 0)
+            }
+        }
+
+        unsafe fn cf_i64(&self, val: *const libc::c_void) -> Option<i64> {
+            const K_CF_NUMBER_SINT64_TYPE: isize = 4;
+            if val.is_null() || (self.cf_get_type_id)(val) != (self.cf_number_type_id)() {
+                return None;
+            }
+            let mut out: i64 = 0;
+            ((self.cf_number_get_value)(val, K_CF_NUMBER_SINT64_TYPE, (&raw mut out).cast()) != 0)
+                .then_some(out)
+        }
+
+        unsafe fn cf_string(&self, val: *const libc::c_void) -> Option<String> {
+            const K_CF_STRING_ENCODING_UTF8: u32 = 0x0800_0100;
+            if val.is_null() || (self.cf_get_type_id)(val) != (self.cf_string_type_id)() {
+                return None;
+            }
+            let mut buf = [0u8; 128];
+            let ok = (self.cf_str_get_cstring)(
+                val,
+                buf.as_mut_ptr().cast(),
+                buf.len() as isize,
+                K_CF_STRING_ENCODING_UTF8,
+            );
+            if ok == 0 {
+                return None;
+            }
+            let end = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
+            std::str::from_utf8(&buf[..end]).ok().map(str::to_string)
+        }
+    }
+
+    /// Native sub-millisecond `IOPMrootDomain` lid + sleep-cause probe (`< 0.05ms`).
+    pub fn lid_probe_iokit() -> Option<(String, String, bool)> {
         const DOMAIN: &[u8] = b"IOPMrootDomain\0";
         let api = iokit_api()?;
         unsafe {
@@ -734,23 +1141,478 @@ mod native {
             if matching.is_null() {
                 return None;
             }
-            // `IOServiceGetMatchingService` consumes one reference to `matching`.
             let service = (api.get_matching_service)(0, matching);
             if service == 0 {
                 return None;
             }
-            let prop = (api.create_cf_property)(service, api.clamshell_key, std::ptr::null(), 0);
+            let lid_prop =
+                (api.create_cf_property)(service, api.clamshell_key, std::ptr::null(), 0);
+            let sleep_prop =
+                (api.create_cf_property)(service, api.causes_sleep_key, std::ptr::null(), 0);
             let _ = (api.object_release)(service);
-            if prop.is_null() {
-                return Some(None);
-            }
-            let val = if (api.cf_get_type_id)(prop) == (api.cf_boolean_type_id)() {
-                Some((api.cf_boolean_get_value)(prop) != 0)
-            } else {
-                None
+
+            let sensor_absent = lid_prop.is_null();
+            let lid = match api.cf_bool(lid_prop) {
+                Some(true) => "closed".to_string(),
+                Some(false) => "open".to_string(),
+                None => "unknown".to_string(),
             };
-            (api.cf_release)(prop);
-            Some(val)
+            if !lid_prop.is_null() {
+                (api.cf_release)(lid_prop);
+            }
+
+            let causes_sleep = match api.cf_bool(sleep_prop) {
+                Some(true) => "yes".to_string(),
+                Some(false) => "no".to_string(),
+                None => "unknown".to_string(),
+            };
+            if !sleep_prop.is_null() {
+                (api.cf_release)(sleep_prop);
+            }
+
+            Some((lid, causes_sleep, sensor_absent))
+        }
+    }
+
+    /// Native sub-millisecond `AppleClamshellState` read via IOKit (`IOPMrootDomain`).
+    /// Returns `Some(Some(closed))` on MacBooks, `Some(None)` on desktop Macs without a lid sensor,
+    /// or `None` if IOKit FFI could not be queried (caller falls back to `/usr/sbin/ioreg`).
+    pub fn lid_closed_iokit() -> Option<Option<bool>> {
+        let (lid, _, sensor_absent) = lid_probe_iokit()?;
+        match lid.as_str() {
+            "closed" => Some(Some(true)),
+            "open" => Some(Some(false)),
+            _ if sensor_absent => Some(None),
+            _ => None,
+        }
+    }
+
+    /// Native `< 0.1ms` power source & battery percentage read via IOKit `IOPSCopyPowerSourcesInfo`.
+    pub fn power_probe_iokit() -> Option<(String, Option<u32>, String)> {
+        let api = iokit_api()?;
+        let ps_api = api.ps_api.as_ref()?;
+        unsafe {
+            let blob = (ps_api.copy_info)();
+            if blob.is_null() {
+                return None;
+            }
+            let src_cf = (ps_api.get_type)(blob);
+            let src_str = api.cf_string(src_cf).unwrap_or_default();
+            let power_source = if src_str.contains("Battery") {
+                "battery".to_string()
+            } else if src_str.contains("AC") {
+                "ac".to_string()
+            } else {
+                (api.cf_release)(blob);
+                return None;
+            };
+
+            let mut pct = None;
+            let mut detail = String::new();
+            let list = (ps_api.copy_list)(blob);
+            if !list.is_null() {
+                if (api.cf_get_type_id)(list) == (api.cf_array_type_id)() {
+                    let count = (api.cf_array_get_count)(list);
+                    if count > 0 {
+                        let ps = (api.cf_array_get_value)(list, 0);
+                        let desc = (ps_api.get_desc)(blob, ps);
+                        if !desc.is_null() && (api.cf_get_type_id)(desc) == (api.cf_dict_type_id)()
+                        {
+                            let cur = api.cf_i64((api.cf_dict_get_value)(desc, api.ps_cur_cap_key));
+                            let max = api.cf_i64((api.cf_dict_get_value)(desc, api.ps_max_cap_key));
+                            if let (Some(c), Some(m)) = (cur, max) {
+                                if m > 0 && c >= 0 {
+                                    let p =
+                                        ((c as f64 / m as f64) * 100.0).round().clamp(0.0, 100.0)
+                                            as u32;
+                                    pct = Some(p);
+                                    let charging = api
+                                        .cf_bool((api.cf_dict_get_value)(
+                                            desc,
+                                            api.ps_is_charging_key,
+                                        ))
+                                        .unwrap_or(false);
+                                    let st = if charging {
+                                        "charging"
+                                    } else if power_source == "battery" {
+                                        "discharging"
+                                    } else {
+                                        "charged"
+                                    };
+                                    detail = format!("-InternalBattery-0\t{p}%; {st}");
+                                }
+                            }
+                        }
+                    }
+                }
+                (api.cf_release)(list);
+            }
+            (api.cf_release)(blob);
+            Some((power_source, pct, detail))
+        }
+    }
+
+    /// Native `< 0.1ms` macOS console session lock check via `IORegistryGetRootEntry` -> `IOConsoleUsers`.
+    pub fn screen_locked_iokit() -> Option<bool> {
+        let api = iokit_api()?;
+        unsafe {
+            let root = (api.get_root_entry)(0);
+            if root == 0 {
+                return None;
+            }
+            let arr = (api.create_cf_property)(root, api.console_users_key, std::ptr::null(), 0);
+            let _ = (api.object_release)(root);
+            if arr.is_null() {
+                return None;
+            }
+            let mut result = None;
+            if (api.cf_get_type_id)(arr) == (api.cf_array_type_id)() {
+                let count = (api.cf_array_get_count)(arr);
+                let mut target_dict: *const libc::c_void = std::ptr::null();
+                let dict_tid = (api.cf_dict_type_id)();
+                for idx in 0..count {
+                    let item = (api.cf_array_get_value)(arr, idx);
+                    if item.is_null() || (api.cf_get_type_id)(item) != dict_tid {
+                        continue;
+                    }
+                    if target_dict.is_null() {
+                        target_dict = item;
+                    }
+                    let on_console = api
+                        .cf_bool((api.cf_dict_get_value)(item, api.on_console_key))
+                        .unwrap_or(false);
+                    if on_console {
+                        target_dict = item;
+                        break;
+                    }
+                }
+                if !target_dict.is_null() {
+                    let locked_val = (api.cf_dict_get_value)(target_dict, api.screen_locked_key);
+                    if let Some(locked) = api.cf_bool(locked_val) {
+                        result = Some(locked);
+                    } else {
+                        let active_session = api
+                            .cf_bool((api.cf_dict_get_value)(target_dict, api.on_console_key))
+                            .unwrap_or(false)
+                            || api
+                                .cf_bool((api.cf_dict_get_value)(target_dict, api.login_done_key))
+                                .unwrap_or(false);
+                        if active_session {
+                            result = Some(false);
+                        }
+                    }
+                }
+            }
+            (api.cf_release)(arr);
+            result
+        }
+    }
+
+    /// Native `< 0.1ms` display power state read via IOKit:
+    /// - Apple Silicon: iterates all `AppleCLCD2` display pipes (`NormalModeActive` boolean; `Some(false)` if any pipe is active, `Some(true)` if all pipes inactive).
+    /// - Intel fallback: `IODisplayWrangler` `IOPowerManagement.DevicePowerState < 4`.
+    pub fn display_asleep_iokit() -> Option<bool> {
+        let api = iokit_api()?;
+        unsafe {
+            let clcd_match = (api.service_matching)(c"AppleCLCD2".as_ptr());
+            if !clcd_match.is_null() {
+                let mut iter: u32 = 0;
+                let rc = (api.get_matching_services)(0, clcd_match, &mut iter);
+                if rc == 0 && iter != 0 {
+                    let mut saw_bool = false;
+                    let mut any_active = false;
+                    loop {
+                        let entry = (api.iterator_next)(iter);
+                        if entry == 0 {
+                            break;
+                        }
+                        let prop = (api.create_cf_property)(
+                            entry,
+                            api.normal_mode_key,
+                            std::ptr::null(),
+                            0,
+                        );
+                        let _ = (api.object_release)(entry);
+                        if !prop.is_null() {
+                            if let Some(active) = api.cf_bool(prop) {
+                                saw_bool = true;
+                                if active {
+                                    any_active = true;
+                                }
+                            }
+                            (api.cf_release)(prop);
+                        }
+                    }
+                    let _ = (api.object_release)(iter);
+                    if saw_bool {
+                        return Some(!any_active);
+                    }
+                }
+            }
+
+            let wrangler_match = (api.service_matching)(c"IODisplayWrangler".as_ptr());
+            if wrangler_match.is_null() {
+                return None;
+            }
+            let wrangler = (api.get_matching_service)(0, wrangler_match);
+            if wrangler == 0 {
+                return None;
+            }
+            let pm = (api.create_cf_property)(wrangler, api.io_pm_key, std::ptr::null(), 0);
+            let _ = (api.object_release)(wrangler);
+            if pm.is_null() {
+                return None;
+            }
+            let mut asleep = None;
+            if (api.cf_get_type_id)(pm) == (api.cf_dict_type_id)() {
+                let state = api
+                    .cf_i64((api.cf_dict_get_value)(pm, api.dev_power_key))
+                    .or_else(|| api.cf_i64((api.cf_dict_get_value)(pm, api.cur_power_key)));
+                if let Some(s) = state {
+                    asleep = Some(s < 4);
+                }
+            }
+            (api.cf_release)(pm);
+            asleep
+        }
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy, Default)]
+    struct SmcKeyInfo {
+        size: u32,
+        data_type: u32,
+        attributes: u8,
+        _padding: [u8; 3],
+    }
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct SmcKeyData {
+        key: u32,
+        version: [u8; 6],
+        _version_padding: [u8; 2],
+        power_limits: [u32; 4],
+        key_info: SmcKeyInfo,
+        result: u8,
+        status: u8,
+        command: u8,
+        _command_padding: u8,
+        data32: u32,
+        bytes: [u8; 32],
+    }
+
+    fn decode_smc_temp(data_type: [u8; 4], size: u32, bytes: &[u8; 32]) -> Option<f64> {
+        let val = match (&data_type, size) {
+            (b"flt ", 4) => f32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) as f64,
+            (b"sp78", 2) => i16::from_be_bytes([bytes[0], bytes[1]]) as f64 / 256.0,
+            (b"fpe2", 2) => (u16::from_be_bytes([bytes[0], bytes[1]]) >> 2) as f64,
+            (b"ui8 ", 1) => bytes[0] as f64,
+            _ => return None,
+        };
+        (val.is_finite() && (15.0..=115.0).contains(&val)).then_some(val)
+    }
+
+    unsafe fn smc_temperature_fallback(api: &IoKitApi) -> Option<f64> {
+        const SMC_READ_SELECTOR: u32 = 2;
+        const SMC_CMD_READ_KEYINFO: u8 = 9;
+        const SMC_CMD_READ_BYTES: u8 = 5;
+
+        let smc = api.smc_api.as_ref()?;
+        let matching = (api.service_matching)(c"AppleSMC".as_ptr());
+        if matching.is_null() {
+            return None;
+        }
+        let service = (api.get_matching_service)(0, matching);
+        if service == 0 {
+            return None;
+        }
+        let mut conn: u32 = 0;
+        let rc = (smc.service_open)(service, *smc.mach_task_self_ptr, 0, &mut conn);
+        let _ = (api.object_release)(service);
+        if rc != 0 || conn == 0 {
+            return None;
+        }
+
+        let mut sum = 0.0;
+        let mut count = 0u32;
+        let struct_size = std::mem::size_of::<SmcKeyData>();
+        for key_bytes in [b"Tp09", b"Tp0T", b"TW0P", b"TC0P"] {
+            let mut req = SmcKeyData {
+                key: u32::from_be_bytes(*key_bytes),
+                command: SMC_CMD_READ_KEYINFO,
+                ..SmcKeyData::default()
+            };
+            let mut info_resp = SmcKeyData::default();
+            let mut out_size = struct_size;
+            let info_rc = (smc.call_struct)(
+                conn,
+                SMC_READ_SELECTOR,
+                (&raw const req).cast(),
+                struct_size,
+                (&raw mut info_resp).cast(),
+                &mut out_size,
+            );
+            if info_rc != 0 || out_size != struct_size || info_resp.result != 0 {
+                continue;
+            }
+            req.key_info.size = info_resp.key_info.size;
+            req.command = SMC_CMD_READ_BYTES;
+            let mut data_resp = SmcKeyData::default();
+            out_size = struct_size;
+            let data_rc = (smc.call_struct)(
+                conn,
+                SMC_READ_SELECTOR,
+                (&raw const req).cast(),
+                struct_size,
+                (&raw mut data_resp).cast(),
+                &mut out_size,
+            );
+            if data_rc != 0 || out_size != struct_size || data_resp.result != 0 {
+                continue;
+            }
+            if let Some(c) = decode_smc_temp(
+                info_resp.key_info.data_type.to_be_bytes(),
+                info_resp.key_info.size,
+                &data_resp.bytes,
+            ) {
+                sum += c;
+                count += 1;
+            }
+        }
+        let _ = (smc.service_close)(conn);
+        (count > 0).then(|| round1(sum / count as f64))
+    }
+
+    unsafe fn smart_battery_temperature_fallback(api: &IoKitApi) -> Option<f64> {
+        let mut service = {
+            let m = (api.service_name_matching)(c"AppleSmartBattery".as_ptr());
+            if m.is_null() {
+                0
+            } else {
+                (api.get_matching_service)(0, m)
+            }
+        };
+        if service == 0 {
+            let m = (api.service_matching)(c"AppleSmartBattery".as_ptr());
+            if !m.is_null() {
+                service = (api.get_matching_service)(0, m);
+            }
+        }
+        if service == 0 {
+            return None;
+        }
+        let mut temp_c = None;
+        for key in [api.batt_temp_key, api.virt_temp_key] {
+            let prop = (api.create_cf_property)(service, key, std::ptr::null(), 0);
+            if !prop.is_null() {
+                if let Some(raw) = api.cf_i64(prop) {
+                    let c = raw as f64 / 100.0;
+                    if (15.0..=115.0).contains(&c) {
+                        temp_c = Some(round1(c));
+                    }
+                }
+                (api.cf_release)(prop);
+            }
+            if temp_c.is_some() {
+                break;
+            }
+        }
+        let _ = (api.object_release)(service);
+        temp_c
+    }
+
+    /// Native `< 0.3ms` real-time SoC / die temperature (°C, rounded to `0.1°C`):
+    /// 1. `IOHIDEventSystemClient` (`0xff00` / `0x0005` Apple Silicon die/PMU sensors in `15.0..=115.0°C`)
+    /// 2. SMC read-only temperature keys (`Tp09`, `Tp0T`, `TW0P`, `TC0P`)
+    /// 3. `AppleSmartBattery` `Temperature / 100.0` °C
+    pub fn temperature_c_iokit() -> Option<f64> {
+        const K_IOHID_EVENT_TYPE_TEMPERATURE: i64 = 15;
+        const K_IOHID_EVENT_FIELD_TEMP_LEVEL: u32 = (K_IOHID_EVENT_TYPE_TEMPERATURE as u32) << 16;
+
+        let api = iokit_api()?;
+        unsafe {
+            if let Some(ref hid) = api.hid_api {
+                let client = (hid.create_client)(std::ptr::null());
+                if !client.is_null() {
+                    (hid.set_matching)(client, hid.matching_dict);
+                    let services = (hid.copy_services)(client);
+                    let mut die_sum = 0.0;
+                    let mut die_cnt = 0u32;
+                    let mut pmu_sum = 0.0;
+                    let mut pmu_cnt = 0u32;
+                    let mut non_batt_sum = 0.0;
+                    let mut non_batt_cnt = 0u32;
+                    let mut any_sum = 0.0;
+                    let mut any_cnt = 0u32;
+
+                    if !services.is_null() {
+                        if (api.cf_get_type_id)(services) == (api.cf_array_type_id)() {
+                            let count = (api.cf_array_get_count)(services);
+                            for idx in 0..count {
+                                let svc = (api.cf_array_get_value)(services, idx);
+                                if svc.is_null() {
+                                    continue;
+                                }
+                                let ev =
+                                    (hid.copy_event)(svc, K_IOHID_EVENT_TYPE_TEMPERATURE, 0, 0);
+                                if ev.is_null() {
+                                    continue;
+                                }
+                                let val = (hid.get_float)(ev, K_IOHID_EVENT_FIELD_TEMP_LEVEL);
+                                (api.cf_release)(ev);
+                                if !val.is_finite() || !(15.0..=115.0).contains(&val) {
+                                    continue;
+                                }
+                                any_sum += val;
+                                any_cnt += 1;
+
+                                let prod_cf = (hid.copy_property)(svc, api.product_key);
+                                let prod_low = api
+                                    .cf_string(prod_cf)
+                                    .map(|s| s.to_ascii_lowercase())
+                                    .unwrap_or_default();
+                                if !prod_cf.is_null() {
+                                    (api.cf_release)(prod_cf);
+                                }
+                                let is_batt =
+                                    prod_low.contains("battery") || prod_low.contains("gas gauge");
+                                if !is_batt {
+                                    non_batt_sum += val;
+                                    non_batt_cnt += 1;
+                                    if prod_low.contains("tdie") || prod_low.contains("soc") {
+                                        die_sum += val;
+                                        die_cnt += 1;
+                                    } else if prod_low.contains("pmu") {
+                                        pmu_sum += val;
+                                        pmu_cnt += 1;
+                                    }
+                                }
+                            }
+                        }
+                        (api.cf_release)(services);
+                    }
+                    (api.cf_release)(client);
+
+                    if die_cnt > 0 {
+                        return Some(round1(die_sum / die_cnt as f64));
+                    }
+                    if pmu_cnt > 0 {
+                        return Some(round1(pmu_sum / pmu_cnt as f64));
+                    }
+                    if non_batt_cnt > 0 {
+                        return Some(round1(non_batt_sum / non_batt_cnt as f64));
+                    }
+                    if any_cnt > 0 {
+                        return Some(round1(any_sum / any_cnt as f64));
+                    }
+                }
+            }
+
+            if let Some(smc_t) = smc_temperature_fallback(api) {
+                return Some(smc_t);
+            }
+            smart_battery_temperature_fallback(api)
         }
     }
 }
@@ -764,6 +1626,9 @@ struct ProbeSources {
     power: fn() -> Option<PowerProbe>,
     thermal: fn() -> Option<ThermalProbe>,
     low_power: fn() -> Option<String>,
+    temperature_c: fn() -> Option<f64>,
+    screen_locked: fn() -> Option<bool>,
+    display_asleep: fn() -> Option<bool>,
 }
 
 const PROBE_SOURCES: ProbeSources = ProbeSources {
@@ -771,6 +1636,9 @@ const PROBE_SOURCES: ProbeSources = ProbeSources {
     power: probe_power,
     thermal: probe_thermal,
     low_power: probe_low_power,
+    temperature_c: probe_temperature_c,
+    screen_locked: probe_screen_locked,
+    display_asleep: probe_display_asleep,
 };
 
 #[derive(Default)]
@@ -779,6 +1647,7 @@ pub struct MacOsProbeBackend {
     power: ProbeCache<Option<PowerProbe>>,
     thermal: ProbeCache<Option<ThermalProbe>>,
     low_power: ProbeCache<Option<String>>,
+    temperature_c: ProbeCache<Option<f64>>,
 }
 
 #[cfg(any(test, feature = "test-mocks"))]
@@ -813,6 +1682,11 @@ fn probe_lid() -> Option<LidProbe> {
     }
     #[cfg(target_os = "macos")]
     {
+        if let Some(fast) = native::lid_probe_iokit() {
+            if fast.0 != "unknown" || fast.2 {
+                return Some(fast);
+            }
+        }
         let (ok, out) = run_cmd_timeout(
             "/usr/sbin/ioreg",
             &["-r", "-c", "IOPMrootDomain", "-d", "1", "-w", "0"],
@@ -829,6 +1703,10 @@ fn probe_power() -> Option<PowerProbe> {
     if let Some(mock) = mock_value("MAC_CLAMSHELL_MOCK_POWER") {
         let pct = mock_value("MAC_CLAMSHELL_MOCK_BATT").and_then(|v| v.trim().parse().ok());
         return Some((mock, pct, String::new()));
+    }
+    #[cfg(target_os = "macos")]
+    if let Some(fast) = native::power_probe_iokit() {
+        return Some(fast);
     }
     let (ok, out) = probe_pmset(&["-g", "batt"])?;
     ok.then(|| parse_pmset_batt(&out))
@@ -866,11 +1744,88 @@ fn probe_thermal() -> Option<ThermalProbe> {
     if let Some(mock) = mock_thermal() {
         return Some(mock);
     }
-    // Sample Darwin thermal pressure and `pmset -g therm` independently so a pmset failure
-    // never drops an active serious/critical Darwin thermal signal.
+    // On Apple Silicon, Darwin `com.apple.system.thermalpressurelevel` is authoritative (<0.01ms)
+    // and `pmset -g therm` never emits Intel XCPM `CPU_Speed_Limit`. Only spawn `pmset -g therm`
+    // on x86_64 or when Darwin notify is unavailable.
     let darwin = native_thermal_pressure();
+    if cfg!(target_arch = "aarch64") && darwin.is_some() {
+        return sample_thermal_sources(darwin, None);
+    }
     let pmset = probe_pmset(&["-g", "therm"]);
     sample_thermal_sources(darwin, pmset)
+}
+
+fn probe_temperature_c() -> Option<f64> {
+    #[cfg(any(test, feature = "test-mocks"))]
+    {
+        if let Some(mock) = mock_value("MAC_CLAMSHELL_MOCK_TEMP_C") {
+            let trimmed = mock.trim();
+            if trimmed.eq_ignore_ascii_case("none") || trimmed.eq_ignore_ascii_case("unavailable") {
+                return None;
+            }
+            return trimmed
+                .parse::<f64>()
+                .ok()
+                .filter(|v| v.is_finite() && (15.0..=115.0).contains(v))
+                .map(round1);
+        }
+        if mock_host_enabled() {
+            return Some(41.8);
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        native::temperature_c_iokit()
+    }
+    #[cfg(not(target_os = "macos"))]
+    None
+}
+
+fn probe_screen_locked() -> Option<bool> {
+    #[cfg(any(test, feature = "test-mocks"))]
+    {
+        if let Some(mock) = mock_value("MAC_CLAMSHELL_MOCK_SCREEN_LOCKED") {
+            return parse_bool_token(&mock);
+        }
+        if mock_host_enabled() {
+            return Some(false);
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        native::screen_locked_iokit()
+    }
+    #[cfg(not(target_os = "macos"))]
+    None
+}
+
+fn probe_display_asleep() -> Option<bool> {
+    #[cfg(any(test, feature = "test-mocks"))]
+    {
+        if let Some(mock) = mock_value("MAC_CLAMSHELL_MOCK_DISPLAY_ASLEEP") {
+            return parse_bool_token(&mock);
+        }
+        if let Some(disp_mock) = mock_value("MAC_CLAMSHELL_MOCK_DISPLAY") {
+            match disp_mock.trim().to_ascii_lowercase().as_str() {
+                "asleep" => return Some(true),
+                "builtin" | "docked" => {
+                    let closed = mock_value("MAC_CLAMSHELL_MOCK_LID")
+                        .is_some_and(|l| l.trim() == "closed" && disp_mock.trim() != "docked");
+                    return Some(closed);
+                }
+                _ => {}
+            }
+        }
+        if mock_host_enabled() {
+            return Some(false);
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        native::display_asleep_iokit()
+    }
+    #[cfg(not(target_os = "macos"))]
+    None
 }
 
 fn native_thermal_pressure() -> Option<&'static str> {
@@ -1011,28 +1966,44 @@ impl ProbeBackend for MacOsProbeBackend {
     }
 
     fn probe_hardware(&self) -> HardwareProbe {
-        self.collect_sources(false, &PROBE_SOURCES)
+        self.collect_sources(false, false, &PROBE_SOURCES)
     }
 
     fn probe_hardware_fresh(&self) -> HardwareProbe {
-        self.collect_sources(true, &PROBE_SOURCES)
+        self.collect_sources(true, true, &PROBE_SOURCES)
+    }
+
+    fn probe_hardware_live_fast(&self) -> HardwareProbe {
+        self.collect_sources(true, false, &PROBE_SOURCES)
     }
 }
 
 impl MacOsProbeBackend {
-    fn collect_sources(&self, fresh: bool, sources: &ProbeSources) -> HardwareProbe {
+    fn collect_sources(
+        &self,
+        fresh_fast: bool,
+        fresh_slow: bool,
+        sources: &ProbeSources,
+    ) -> HardwareProbe {
         let lid = self
             .lid
-            .sample(Duration::from_millis(1500), fresh, sources.lid);
+            .sample(Duration::from_millis(1500), fresh_fast, sources.lid);
         let power = self
             .power
-            .sample(Duration::from_secs(4), fresh, sources.power);
+            .sample(Duration::from_secs(4), fresh_fast, sources.power);
         let thermal = self
             .thermal
-            .sample(Duration::from_secs(4), fresh, sources.thermal);
-        let low_power = self
-            .low_power
-            .sample(Duration::from_secs(12), fresh, sources.low_power);
+            .sample(Duration::from_secs(4), fresh_fast, sources.thermal);
+        let low_power =
+            self.low_power
+                .sample(Duration::from_secs(20), fresh_slow, sources.low_power);
+        let temperature_c = self.temperature_c.sample(
+            Duration::from_millis(1500),
+            fresh_fast,
+            sources.temperature_c,
+        );
+        let screen_locked = (sources.screen_locked)();
+        let display_asleep = (sources.display_asleep)();
 
         let unknown = || "unknown".to_string();
         let (lid_state, clamshell_causes_sleep, lid_sensor_absent) =
@@ -1094,6 +2065,9 @@ impl MacOsProbeBackend {
             battery_detail,
             thermal_state,
             thermal_pressure,
+            temperature_c,
+            screen_locked,
+            display_asleep,
             cpu_speed_limit_pct,
             low_power_mode,
             memory,
@@ -1112,7 +2086,7 @@ mod tests {
     fn hardware_probe_sources_expire_independently_and_fresh_bypasses_each() {
         use std::sync::atomic::{AtomicUsize, Ordering};
 
-        static CALLS: [AtomicUsize; 4] = [const { AtomicUsize::new(0) }; 4];
+        static CALLS: [AtomicUsize; 7] = [const { AtomicUsize::new(0) }; 7];
         let sources = ProbeSources {
             lid: || {
                 CALLS[0].fetch_add(1, Ordering::Relaxed);
@@ -1130,29 +2104,45 @@ mod tests {
                 CALLS[3].fetch_add(1, Ordering::Relaxed);
                 Some("0".into())
             },
+            temperature_c: || {
+                CALLS[4].fetch_add(1, Ordering::Relaxed);
+                Some(41.8)
+            },
+            screen_locked: || {
+                CALLS[5].fetch_add(1, Ordering::Relaxed);
+                Some(false)
+            },
+            display_asleep: || {
+                CALLS[6].fetch_add(1, Ordering::Relaxed);
+                Some(false)
+            },
         };
         let counts = || std::array::from_fn(|i| CALLS[i].load(Ordering::Relaxed));
         let backend = MacOsProbeBackend::default();
         for _ in 0..5 {
-            let hardware = backend.collect_sources(false, &sources);
+            let hardware = backend.collect_sources(false, false, &sources);
             assert_eq!(hardware.lid_state, "open");
             assert_eq!(hardware.power_source, "ac");
             assert_eq!(hardware.thermal_pressure, "nominal");
+            assert_eq!(hardware.temperature_c, Some(41.8));
+            assert_eq!(hardware.screen_locked, Some(false));
+            assert_eq!(hardware.display_asleep, Some(false));
             assert_eq!(hardware.low_power_mode, "0");
             assert!(!hardware.degraded);
         }
-        assert_eq!(counts(), [1, 1, 1, 1]);
+        assert_eq!(counts(), [1, 1, 1, 1, 1, 5, 5]);
 
         let age = |at: &mut Instant| *at -= Duration::from_secs(5);
         age(&mut backend.lid.0.lock().unwrap().as_mut().unwrap().0);
         age(&mut backend.power.0.lock().unwrap().as_mut().unwrap().0);
         age(&mut backend.thermal.0.lock().unwrap().as_mut().unwrap().0);
         age(&mut backend.low_power.0.lock().unwrap().as_mut().unwrap().0);
-        backend.collect_sources(false, &sources);
-        assert_eq!(counts(), [2, 2, 2, 1]);
+        age(&mut backend.temperature_c.0.lock().unwrap().as_mut().unwrap().0);
+        backend.collect_sources(false, false, &sources);
+        assert_eq!(counts(), [2, 2, 2, 1, 2, 6, 6]);
 
-        backend.collect_sources(true, &sources);
-        assert_eq!(counts(), [3, 3, 3, 2]);
+        backend.collect_sources(true, true, &sources);
+        assert_eq!(counts(), [3, 3, 3, 2, 3, 7, 7]);
     }
 
     #[test]
@@ -1172,15 +2162,21 @@ mod tests {
             power: || Some(("ac".into(), Some(75), String::new())),
             thermal: || None,
             low_power: || Some("0".into()),
+            temperature_c: || Some(42.3),
+            screen_locked: || Some(true),
+            display_asleep: || Some(true),
         };
         let backend = MacOsProbeBackend::default();
         let assert_unknown = |probe: HardwareProbe| {
             assert_eq!(probe.thermal_state, "unknown");
             assert_eq!(probe.thermal_pressure, "unknown");
             assert_eq!(probe.cpu_speed_limit_pct, None);
+            assert_eq!(probe.temperature_c, Some(42.3));
+            assert_eq!(probe.screen_locked, Some(true));
+            assert_eq!(probe.display_asleep, Some(true));
             assert!(probe.degraded);
         };
-        assert_unknown(backend.collect_sources(false, &sources));
+        assert_unknown(backend.collect_sources(false, false, &sources));
         sources.thermal = || {
             Some(resolve_thermal_status(
                 None,
@@ -1189,25 +2185,25 @@ mod tests {
                 "unexpected output",
             ))
         };
-        assert_unknown(backend.collect_sources(true, &sources));
+        assert_unknown(backend.collect_sources(true, true, &sources));
 
         // Parsed "unknown" strings for lid/power/low_power must mark degraded: true
         sources.thermal = || Some(resolve_thermal_status(None, None, Some("nominal"), ""));
         sources.lid = || Some(("unknown".into(), "unknown".into(), false));
-        assert!(backend.collect_sources(true, &sources).degraded);
+        assert!(backend.collect_sources(true, true, &sources).degraded);
 
         // Desktop Mac with valid IOPMrootDomain output lacking AppleClamshellState is NOT degraded
         sources.lid = || probe_lid_from_ioreg(true, "+-o IOPMrootDomain  <class IOPMrootDomain>");
-        let desktop = backend.collect_sources(true, &sources);
+        let desktop = backend.collect_sources(true, true, &sources);
         assert_eq!(desktop.lid_state, "unknown");
         assert!(!desktop.degraded);
 
         sources.power = || Some(("unknown".into(), None, String::new()));
-        assert!(backend.collect_sources(true, &sources).degraded);
+        assert!(backend.collect_sources(true, true, &sources).degraded);
 
         sources.power = || Some(("ac".into(), None, String::new()));
         sources.low_power = || Some("unknown".into());
-        assert!(backend.collect_sources(true, &sources).degraded);
+        assert!(backend.collect_sources(true, true, &sources).degraded);
     }
 
     #[test]
@@ -1290,6 +2286,22 @@ mod tests {
                     _ => None,
                 };
                 assert_eq!(iokit_lid.unwrap(), expected);
+            }
+            let locked = native::screen_locked_iokit();
+            assert!(
+                locked.is_some(),
+                "expected IOConsoleUsers CGSSessionScreenIsLocked query to return Some(bool)"
+            );
+            let disp_asleep = native::display_asleep_iokit();
+            assert!(
+                disp_asleep.is_some(),
+                "expected AppleCLCD2 / IODisplayWrangler display power query to return Some(bool)"
+            );
+            if let Some(temp_c) = native::temperature_c_iokit() {
+                assert!(
+                    (15.0..=115.0).contains(&temp_c),
+                    "expected live Mac temperature in 15.0..=115.0°C, got {temp_c}"
+                );
             }
         }
 
