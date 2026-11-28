@@ -615,12 +615,16 @@ impl<P: ProbeBackend, D: DisplayBackend> TelemetryEngine<P, D> {
             return Err("failed to put display to sleep via pmset displaysleepnow".to_string());
         }
         self.invalidate_cache();
-        let (builtins, _) = self.display.get_displays();
         let all_asleep = || {
-            builtins.is_empty()
-                || builtins
+            let (builtins, externals) = self.display.get_displays();
+            if builtins.is_empty() && externals.is_empty() {
+                self.probe.probe_hardware_live_fast().display_asleep == Some(true)
+            } else {
+                builtins
                     .iter()
+                    .chain(externals.iter())
                     .all(|&id| self.display.is_asleep(id) == Some(true))
+            }
         };
         #[cfg_attr(not(all(target_os = "macos", not(test))), allow(unused_mut))]
         let mut asleep_now = all_asleep();

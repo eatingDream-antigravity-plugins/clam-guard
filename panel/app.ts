@@ -106,7 +106,7 @@ let cfgT: TimerId = null, cpT: TimerId = null, cpOk = false, emp: EmptyState | n
 let lastSL: string | null = initSnap?.[K_SETT]?.lang ?? null, activeConfirm: ConfirmSpec | null = null;
 const parseTh = (v: unknown): ThemePreference => (v === "light" || v === "dark" ? v : "system");
 let themePref: ThemePreference = parseTh(initSnap?.[K_SETT]?.theme);
-let lastHostTheme: "light" | "dark" = (initSnap?.[K_SETT]?.lastHostTheme ?? initSnap?.[K_SETT]?.last_host_theme) === "light" ? "light" : "dark";
+let savedHT: "light" | "dark" = (initSnap?.[K_SETT]?.lastHostTheme ?? initSnap?.[K_SETT]?.last_host_theme) === "light" ? "light" : "dark", obsHT: "light" | "dark" | null = null;
 let themeLocked = false;
 
 const num = (v: unknown, d = 0): number => (v != null && FIN(+v) ? +v : d), fx = (v: unknown, n = 1): string => num(v).toFixed(n);
@@ -344,7 +344,7 @@ function syncSnap(p: PanelSnapshot): void {
   mergeDismissed(s);
   poller.setIntervals({ fgSec: s[K_PIS] || 0, bgSec: s[K_BPIS] || 0 });
   const lht = s.lastHostTheme ?? s.last_host_theme;
-  if (lht === "light" || lht === "dark") lastHostTheme = lht;
+  if (lht === "light" || lht === "dark") savedHT = lht;
   if (!themeLocked && s.theme) {
     const nt = parseTh(s.theme);
     if (nt !== themePref) { themePref = nt; app.setThemePreference?.(nt); }
@@ -451,14 +451,13 @@ function patchEnv(d: PanelSnapshot, prof: string, het: boolean, nice: number): v
   if (k === envK) return;
   envK = k;
   if (!el.replaceChildren || !doc[K_CE]) return tx(el, I.p0);
-  const mk = (p: string, v: string): HTMLSpanElement => {
-    const s = doc[K_CE]("span"), b = doc[K_CE]("strong");
-    s.className = "et"; if (p) s[K_AP](doc.createTextNode(p)); b[K_TC] = "" + v; s[K_AP](b); return s;
+  const mk = (c: string, p: string, v?: string): HTMLSpanElement => {
+    const s = doc[K_CE]("span"); s.className = c;
+    if (v === undefined) s[K_TC] = p;
+    else { if (p) s[K_AP](doc.createTextNode(p)); const b = doc[K_CE]("strong"); b[K_TC] = v; s[K_AP](b); }
+    return s;
   };
-  if (!es.length) {
-    const s = doc[K_CE]("span"); s.className = "m2"; s[K_TC] = I.p0; el.replaceChildren(s); return;
-  }
-  el.replaceChildren(...(qos ? [mk("", qos)] : []), ...(nice > 0 ? [mk("", tr("p4", { n: nice }))] : []), ...es.map(([x, v]) => mk(`${x}=`, v)));
+  el.replaceChildren(...(es.length ? [...(qos ? [mk("et", "", qos)] : []), ...(nice > 0 ? [mk("et", "", tr("p4", { n: nice }))] : []), ...es.map(([x, v]) => mk("et", `${x}=`, "" + v))] : [mk("m2", I.p0)]));
 }
 
 const setBg = (id: string, text: string, k: BadgeKind = "in", tip = ""): void => {
@@ -614,11 +613,12 @@ const runAct = async (lk: 0 | 1): Promise<void> => {
   patchChrome();
   try {
     const r = (await rpc(lk ? "clamshell_lock_screen" : "clamshell_sleep_display", {})) as PanelSnapshot & { verified?: boolean };
-    if (cur && (!lk || r?.verified !== false)) {
+    const ok = lk ? r?.verified !== false : r?.displayAsleep === true;
+    if (cur && ok) {
       cur = lk ? { ...cur, screenLocked: true } : { ...cur, displayAsleep: true, [K_DISP]: cur[K_DISP] ? { ...cur[K_DISP], [K_ASL]: true, confirmedAsleep: true } : cur[K_DISP] };
       patchAll(cur);
     }
-    setOk(lk ? (r?.verified === false ? "s5" : "s6") : "s7"); void refreshNow(true);
+    setOk(lk ? (ok ? "s6" : "s5") : ok ? "s7" : "s8"); void refreshNow(true);
   } catch (e) { setErr(e, lk ? "e2" : "e8", () => void runAct(lk)); }
   finally { lk ? (locking = false) : (sleeping = false); patchChrome(); }
 };
@@ -681,7 +681,8 @@ const setTheme = (ch: string): void => {
   if (canT) queueCfg({ theme: nt });
 };
 const persistHostTheme = (ht: "light" | "dark"): void => {
-  if (ht !== lastHostTheme) { lastHostTheme = ht; if (canT) queueCfg({ lastHostTheme: ht }); }
+  obsHT = ht;
+  if (canT && ht !== savedHT) { savedHT = ht; queueCfg({ lastHostTheme: ht }); }
 };
 app.onhostthemechanged = persistHostTheme;
 
@@ -812,8 +813,13 @@ async function connectHost(manual = false): Promise<void> {
   try {
     await app.connect();
     canT = app.hasServerTools();
-    const ht = app.getResolvedHostTheme?.();
-    if (ht) persistHostTheme(ht);
+    const ht = app.getResolvedHostTheme?.() || obsHT;
+    if (canT) {
+      const ip: Partial<SettingsState> = {};
+      if (ht && ht !== savedHT) { savedHT = ht; ip.lastHostTheme = ht; }
+      if (themeLocked && themePref !== parseTh(conf?.[K_SETT]?.theme)) ip.theme = themePref;
+      if (ip.lastHostTheme || ip.theme) queueCfg(ip);
+    }
     syncCtx(app.getHostContext());
     onOk();
     const hasBT = FIN(boot?.bootTs);

@@ -1061,7 +1061,7 @@ describe("Clam Guard Panel: Adaptive Polling, Brightness Coalescing, Fan Ownersh
               structuredContent: {
                 ...boot,
                 screenLocked: true,
-                displayAsleep: true,
+                displayAsleep: false,
                 settings: { ...boot.settings, ...args },
                 hash: "h-dc2",
                 serverMs: 1,
@@ -1453,6 +1453,9 @@ describe("Clam Guard Panel: Adaptive Polling, Brightness Coalescing, Fan Ownersh
     await new Promise((r) => setImmediate(r));
     await new Promise((r) => setImmediate(r));
     await new Promise((r) => setImmediate(r));
+    assert.equal(blankRetry.getInitCount(), 2);
+    assert.deepEqual(blankRetry.calls, ["clamshell_refresh"]);
+
     // Part D: Skeleton-only mount() test (catches #id.class parsing in nd() without pre-seeded byId)
     const skelById = new Map<string, FakeElement>();
     const mkSkel = (id = "", cls = ""): FakeElement => {

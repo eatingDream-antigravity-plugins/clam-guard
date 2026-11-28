@@ -659,13 +659,20 @@ pub fn call_tool_json<P: ProbeBackend + 'static, D: DisplayBackend + 'static>(
             match engine.sleep_display() {
                 Ok((asleep_now, server_ms)) => {
                     let slept_at_ms = now_epoch_ms() as u64;
-                    let text = match engine.detect_lang() {
-                        Lang::ZhCn => {
+                    let text = match (engine.detect_lang(), asleep_now) {
+                        (Lang::ZhCn, true) => {
                             "已关闭屏幕显示（Mac 保持唤醒，动一下鼠标或按键即可恢复原亮度）。"
                                 .to_string()
                         }
-                        Lang::En => {
+                        (Lang::ZhCn, false) => {
+                            "已发送熄屏指令（待显示器确认关闭），Mac 保持唤醒。".to_string()
+                        }
+                        (Lang::En, true) => {
                             "Display turned off. Your Mac stays awake and restores its brightness on wake."
+                                .to_string()
+                        }
+                        (Lang::En, false) => {
+                            "Display sleep requested (awaiting display power confirmation). Your Mac stays awake."
                                 .to_string()
                         }
                     };
@@ -673,6 +680,7 @@ pub fn call_tool_json<P: ProbeBackend + 'static, D: DisplayBackend + 'static>(
                         "content": [{ "type": "text", "text": text }],
                         "structuredContent": {
                             "ok": true,
+                            "verified": asleep_now,
                             "displayAsleep": asleep_now,
                             "asleep": asleep_now,
                             "slept_at_ms": slept_at_ms,
