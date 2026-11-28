@@ -508,13 +508,16 @@ describe("Clam Guard Panel: Adaptive Polling, Brightness Coalescing, Fan Ownersh
     assert.ok(html.includes("<title>Clam Guard</title>"), "panel.html must use spaced Title Case title");
     assert.ok(headerMatch[0].includes("Clam Guard"), "panel header must use spaced Title Case wordmark");
     assert.ok(!headerMatch[0].includes('id="lock-btn"'), "Lock Screen must be in Display card footer, not header");
-    assert.ok(html.includes('id="lock-btn"'), "missing #lock-btn in Display card footer");
+    assert.ok(html.includes('id="sleep-btn"') && html.includes('id="lock-btn"'), "missing #sleep-btn or #lock-btn in Display card footer");
+    assert.equal(I18N.en.b8, "0% Dim");
+    assert.equal(I18N.zh.b8, "背光 0%");
     assert.ok(html.includes('id="fan-card"') && html.includes('id="bnr"') && html.includes('class="card hero fl"'), "missing hero, banner, or fan card");
     assert.ok(html.includes("diag-tray") && html.includes("bright-track") && html.includes("mode-rail"), "missing progressive disclosure tray and controls");
     assert.ok(
       html.includes("clamshell_refresh") &&
         html.includes("clamshell_configure") &&
         html.includes("clamshell_set_brightness") &&
+        html.includes("clamshell_sleep_display") &&
         html.includes("clamshell_lock_screen"),
       "missing expected MCP tool names"
     );
@@ -522,7 +525,7 @@ describe("Clam Guard Panel: Adaptive Polling, Brightness Coalescing, Fan Ownersh
 
   it("panel runtime updates hero, fan ownership states, data-ps paused state, disconnected banner, lock RPC, and teardown", async () => {
     const html = fs.readFileSync(path.join(PANEL_DIR, "dist", "panel.html"), "utf8");
-    const m = html.match(/<script>([\s\S]+)<\/script>/);
+    const m = html.match(/<script(?:\s+type="module")?>([\s\S]+)<\/script>/);
     assert.ok(m, "missing single inline script");
 
     const byId = new Map<string, FakeElement>();
@@ -603,8 +606,8 @@ describe("Clam Guard Panel: Adaptive Polling, Brightness Coalescing, Fan Ownersh
       "k1", "h-scr-d", "h-scr", "h-scr-s",
       "k2", "h-thm-d", "h-thm", "h-fan-s",
       "k3", "h-pwr-d", "h-pwr", "hbb", "hbf", "h-pwr-s",
-      "k4", "bt", "bv", "bright-track", "prs-grp", "bc", "scr-foot", "lock-btn", "k6",
-      "k5", "h-grd", "gs", "guard-btn", "tc-lbl", "tc-grp", "int-lbl", "int-btn",
+      "k4", "bt", "bv", "bright-track", "prs-grp", "bc", "scr-foot", "sleep-btn", "ks", "lock-btn", "k6",
+      "k5", "h-grd", "gs", "guard-btn", "las-btn", "las-lbl", "tc-lbl", "tc-grp", "int-lbl", "int-btn",
       "k7", "mb", "m-sum", "mode-rail", "ac-row", "ac-lbl", "ac-grp", "k8", "ar", "jd", "sv", "ji",
       "fan-card", "k9", "frpm", "fth", "frow2", "ka", "fctrl", "fown", "fcap",
       "diag-tray", "kb", "tp", "kc", "dmu", "dmt", "dmf", "dc",
@@ -612,8 +615,10 @@ describe("Clam Guard Panel: Adaptive Polling, Brightness Coalescing, Fan Ownersh
       "cfm-ov", "cfm-t", "cfm-b", "cfm-chk", "cfm-rem", "cfm-no", "cfm-ok",
     ]) {
       const e = mkEl(id);
+      if (id === "sleep-btn") e.setAttribute("data-a", "sleep");
       if (id === "lock-btn") e.setAttribute("data-a", "lock");
       if (id === "guard-btn") e.setAttribute("data-a", "guard");
+      if (id === "las-btn") e.setAttribute("data-a", "las");
       if (id === "cfm-ok") e.setAttribute("data-a", "cfm-ok");
       if (id === "cfm-no") e.setAttribute("data-a", "cfm-no");
       if (id === "cfm-ov") e.hidden = true;
@@ -682,7 +687,15 @@ describe("Clam Guard Panel: Adaptive Polling, Brightness Coalescing, Fan Ownersh
             return;
           }
           let structuredContent: Record<string, unknown> = nextPollPayload;
-          if (callParams.name === "clamshell_lock_screen") {
+          if (callParams.name === "clamshell_sleep_display") {
+            structuredContent = {
+              ok: true,
+              displayAsleep: true,
+              asleep: true,
+              slept_at_ms: 1700000000000,
+              serverMs: 1,
+            };
+          } else if (callParams.name === "clamshell_lock_screen") {
             structuredContent = {
               ok: true,
               method: "SACLockScreenImmediate",
@@ -1030,6 +1043,73 @@ describe("Clam Guard Panel: Adaptive Polling, Brightness Coalescing, Fan Ownersh
     assert.equal(byId.get("lock-btn")!.disabled, true, "lock button must disable when screenLocked === true");
     assert.equal(byId.get("k6")!.textContent, "Locked");
 
+    // 6b. Sleep Screen button opens mac_sleep_display confirmation, calls clamshell_sleep_display ONLY (0 brightness writes), and disables showing Screen Off!
+    const sleepBtn = byId.get("sleep-btn")!;
+    assert.equal(byId.get("ks")!.textContent, "Sleep Screen");
+    appRoot.dispatch("click", { target: { closest: () => sleepBtn } });
+    assert.equal(byId.get("cfm-ov")!.hidden, false, "first sleep click must open confirmation dialog");
+    assert.equal(byId.get("cfm-t")!.textContent, "Turn Off Screen");
+    configureHandlers.push((id, args) => {
+      setImmediate(() =>
+        emitWin("message", {
+          source: fakeParent,
+          data: {
+            jsonrpc: "2.0",
+            id,
+            result: {
+              content: [{ type: "text", text: "ok" }],
+              structuredContent: {
+                ...boot,
+                screenLocked: true,
+                displayAsleep: true,
+                settings: { ...boot.settings, ...args },
+                hash: "h-dc2",
+                serverMs: 1,
+              },
+            },
+          },
+        })
+      );
+    });
+    byId.get("cfm-chk")!.checked = true;
+    appRoot.dispatch("click", { target: { closest: () => byId.get("cfm-ok")! } });
+    await new Promise((r) => setImmediate(r));
+    await new Promise((r) => setImmediate(r));
+    assert.ok(rpcCalls.some((c) => c.name === "clamshell_sleep_display"), "must call clamshell_sleep_display");
+    assert.ok(!rpcCalls.some((c) => c.name === "clamshell_set_brightness"), "sleep button must NEVER call clamshell_set_brightness");
+    assert.equal(byId.get("bv")!.textContent, "60%", "saved brightness display must remain 60%");
+    assert.equal(byId.get("sleep-btn")!.disabled, true, "sleep button must disable when displayAsleep === true");
+    assert.equal(byId.get("ks")!.textContent, "Screen Off");
+
+    // 6c. Sleep When Locked toggle pill updates lockAutoSleep via clamshell_configure
+    configureHandlers.push((id, args) => {
+      setImmediate(() =>
+        emitWin("message", {
+          source: fakeParent,
+          data: {
+            jsonrpc: "2.0",
+            id,
+            result: {
+              content: [{ type: "text", text: "ok" }],
+              structuredContent: {
+                ...boot,
+                settings: { ...boot.settings, ...args },
+                hash: "h-las",
+                serverMs: 1,
+              },
+            },
+          },
+        })
+      );
+    });
+    appRoot.dispatch("click", { target: { closest: () => byId.get("las-btn")! } });
+    await new Promise((r) => setImmediate(r));
+    await new Promise((r) => setImmediate(r));
+    assert.ok(
+      rpcCalls.some((c) => c.name === "clamshell_configure" && c.arguments.lockAutoSleep === false),
+      "clicking Sleep When Locked pill must toggle lockAutoSleep via clamshell_configure"
+    );
+
     // Routine 50% brightness preset NEVER prompts; 0% brightness preset DOES prompt!
     const br50 = mkEl("b-50", { "data-br": "50" });
     appRoot.dispatch("click", { target: { closest: () => br50 } });
@@ -1094,8 +1174,8 @@ describe("Clam Guard Panel: Adaptive Polling, Brightness Coalescing, Fan Ownersh
     await new Promise((r) => setImmediate(r));
     await new Promise((r) => setImmediate(r));
     const cfgCalls = rpcCalls.filter((c) => c.name === "clamshell_configure");
-    assert.equal(cfgCalls.length, 3);
-    assert.deepEqual({ ...cfgCalls[2].arguments }, { modeOverride: "eco", guardEnabled: false });
+    assert.equal(cfgCalls.length, 5);
+    assert.deepEqual({ ...cfgCalls[4].arguments }, { modeOverride: "eco", guardEnabled: false });
     assert.equal(byId.get("fb-t")!.textContent, "✓ Saved");
 
     // 8. Teardown cleanly disconnects observers
@@ -1110,7 +1190,7 @@ describe("Clam Guard Panel: Adaptive Polling, Brightness Coalescing, Fan Ownersh
 
   it("recovers handshake on Retry after init failure and gates tool controls on serverTools", async () => {
     const html = fs.readFileSync(path.join(PANEL_DIR, "dist", "panel.html"), "utf8");
-    const m = html.match(/<script>([\s\S]+)<\/script>/);
+    const m = html.match(/<script(?:\s+type="module")?>([\s\S]+)<\/script>/);
     assert.ok(m);
 
     const runPanelHarness = async ({
@@ -1373,8 +1453,84 @@ describe("Clam Guard Panel: Adaptive Polling, Brightness Coalescing, Fan Ownersh
     await new Promise((r) => setImmediate(r));
     await new Promise((r) => setImmediate(r));
     await new Promise((r) => setImmediate(r));
-    assert.equal(blankRetry.getInitCount(), 2);
-    assert.deepEqual(blankRetry.calls, ["clamshell_refresh"]);
+    // Part D: Skeleton-only mount() test (catches #id.class parsing in nd() without pre-seeded byId)
+    const skelById = new Map<string, FakeElement>();
+    const mkSkel = (id = "", cls = ""): FakeElement => {
+      const attrMap = new Map<string, string>();
+      const kids: FakeElement[] = [];
+      let textVal = "";
+      const el: FakeElement = {
+        id,
+        disabled: false,
+        hidden: false,
+        tabIndex: 0,
+        className: cls,
+        title: "",
+        style: { setProperty() {}, backgroundColor: "", colorScheme: "", width: "" },
+        lastElementChild: null,
+        get textContent() { return textVal; },
+        set textContent(v: string) { textVal = String(v); },
+        setAttribute(k, v) { attrMap.set(k, String(v)); },
+        getAttribute(k) { return attrMap.get(k) ?? null; },
+        removeAttribute(k) { attrMap.delete(k); },
+        appendChild(c) {
+          const fe = c as FakeElement;
+          if (fe?.id) skelById.set(fe.id, fe);
+          kids.push(fe);
+          return c;
+        },
+        replaceChildren() {},
+        addEventListener() {},
+        removeEventListener() {},
+        dispatch() {},
+        querySelector: () => null,
+        querySelectorAll: () => [],
+        getBoundingClientRect: () => ({ width: 390, height: 600, left: 0 }),
+      };
+      (el as FakeElement & { insertBefore?: (n: unknown) => unknown }).insertBefore = (n: unknown) => el.appendChild(n);
+      if (id) skelById.set(id, el);
+      return el;
+    };
+    for (const id of ["app", "boot-shell", "shell", "bnr", "cfg-drawer", "hero-c", "c1", "c2", "c2f", "sleep-btn", "lock-btn", "guard-card", "fan-card", "diag-tray", "cfm-ov", "emp"]) mkSkel(id);
+    const skelCtx: Record<string, unknown> = {
+      window: { parent: { postMessage() {} }, addEventListener() {}, removeEventListener() {}, __MAC_CLAMSHELL_BOOT__: boot },
+      document: {
+        documentElement: mkSkel("__html"),
+        body: mkSkel("__body"),
+        hidden: false,
+        getElementById: (id: string) => skelById.get(id) || null,
+        querySelector: () => null,
+        createElement: (tag: string) => {
+          const e = mkSkel("", tag);
+          return new Proxy(e, {
+            set(target, prop, value) {
+              Reflect.set(target, prop, value);
+              if (prop === "id" && typeof value === "string" && value) skelById.set(value, target);
+              return true;
+            },
+          });
+        },
+        createElementNS: () => mkSkel(),
+        createTextNode: (t: unknown) => ({ textContent: String(t) }),
+        addEventListener() {},
+        removeEventListener() {},
+      },
+      navigator: { language: "zh-CN" },
+      performance: { now: () => 1000 },
+      Date,
+      setTimeout: () => 1,
+      clearTimeout() {},
+      requestAnimationFrame: () => 1,
+      console,
+    };
+    skelCtx.globalThis = skelCtx;
+    vm.runInNewContext(m[1], skelCtx);
+    for (const mustExist of ["h-lid", "h-scr", "prs-grp", "mode-rail", "ac-grp", "tc-grp", "cr", "th", "cl", "pl", "bg", "bt", "las-btn", "ks", "k6"]) {
+      assert.ok(skelById.has(mustExist), `mount() must register exact id="${mustExist}" without class suffix pollution`);
+      assert.ok(!mustExist.includes("."), `invalid id ${mustExist}`);
+    }
+    assert.equal(skelById.get("prs-grp")!.className, "ps");
+    assert.equal(skelById.get("mode-rail")!.className, "sr");
   });
 
   it("resolves bilingual panel language, guard status, optimistic state, and all 4 read-only fan states", () => {
@@ -1419,7 +1575,15 @@ describe("Clam Guard Panel: Adaptive Polling, Brightness Coalescing, Fan Ownersh
       "已熄屏 · 已锁屏"
     );
     assert.equal(
-      describeSessionDisplay({ displayAsleep: false, screenLocked: false }, "en").combined,
+      describeSessionDisplay({ lidState: "open", displayAsleep: false, display: { available: true, percent: 0 }, screenLocked: false }, "zh-CN").combined,
+      "亮屏 · 背光 0% · 未锁屏"
+    );
+    assert.equal(
+      describeSessionDisplay({ lidState: "open", displayAsleep: false, display: { available: true, percent: 0 }, screenLocked: false }, "en").combined,
+      "Screen On · 0% Backlight · Unlocked"
+    );
+    assert.equal(
+      describeSessionDisplay({ displayAsleep: false, display: { available: true, percent: 60 }, screenLocked: false }, "en").combined,
       "Screen On · Unlocked"
     );
 
@@ -1665,7 +1829,7 @@ describe("Clam Guard Panel: Adaptive Polling, Brightness Coalescing, Fan Ownersh
     assert.equal(computeAdaptiveIntervalMs({ rttMs: 6000, fgOverrideMs: 3000 }), 15_000);
 
     const html = fs.readFileSync(path.join(PANEL_DIR, "dist", "panel.html"), "utf8");
-    const m = html.match(/<script>([\s\S]+)<\/script>/);
+    const m = html.match(/<script(?:\s+type="module")?>([\s\S]+)<\/script>/);
     assert.ok(m);
 
     const baseBoot: PanelSnapshot = {

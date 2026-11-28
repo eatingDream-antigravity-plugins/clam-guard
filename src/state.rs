@@ -159,6 +159,8 @@ pub struct Settings {
     pub ac_closed_profile: String,
     #[serde(default = "default_guard_enabled")]
     pub guard_enabled: bool,
+    #[serde(default = "default_lock_auto_sleep", alias = "lock_auto_sleep")]
+    pub lock_auto_sleep: bool,
     #[serde(default)]
     pub thermal_bright_cap_pct: u8,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -173,6 +175,10 @@ pub struct Settings {
         skip_serializing_if = "Vec::is_empty"
     )]
     pub dismissed_confirms: Vec<String>,
+    #[serde(default = "default_theme")]
+    pub theme: String,
+    #[serde(default = "default_last_host_theme", alias = "last_host_theme")]
+    pub last_host_theme: String,
 }
 
 fn default_mode_override() -> String {
@@ -187,6 +193,18 @@ fn default_guard_enabled() -> bool {
     true
 }
 
+fn default_lock_auto_sleep() -> bool {
+    true
+}
+
+fn default_theme() -> String {
+    "system".to_string()
+}
+
+fn default_last_host_theme() -> String {
+    "dark".to_string()
+}
+
 impl Default for Settings {
     fn default() -> Self {
         Self {
@@ -194,11 +212,14 @@ impl Default for Settings {
             max_jobs_override: 0,
             ac_closed_profile: default_ac_closed_profile(),
             guard_enabled: true,
+            lock_auto_sleep: true,
             thermal_bright_cap_pct: 0,
             lang: None,
             poll_interval_sec: 0,
             bg_poll_interval_sec: 0,
             dismissed_confirms: Vec::new(),
+            theme: default_theme(),
+            last_host_theme: default_last_host_theme(),
         }
     }
 }
@@ -237,12 +258,17 @@ pub struct SettingsPatch {
     pub max_jobs_override: Option<i64>,
     pub ac_closed_profile: Option<String>,
     pub guard_enabled: Option<bool>,
+    #[serde(default, alias = "lock_auto_sleep")]
+    pub lock_auto_sleep: Option<bool>,
     pub thermal_bright_cap_pct: Option<i64>,
     pub lang: Option<String>,
     pub poll_interval_sec: Option<i64>,
     pub bg_poll_interval_sec: Option<i64>,
     #[serde(default, alias = "dismissed_confirms")]
     pub dismissed_confirms: Option<Vec<String>>,
+    pub theme: Option<String>,
+    #[serde(default, alias = "last_host_theme")]
+    pub last_host_theme: Option<String>,
 }
 
 impl SettingsPatch {
@@ -307,6 +333,22 @@ impl SettingsPatch {
         }
         if let Some(ref dc) = self.dismissed_confirms {
             normalize_dismissed_confirms(dc)?;
+        }
+        if let Some(ref raw_theme) = self.theme {
+            let trimmed = raw_theme.trim();
+            if !matches!(trimmed, "system" | "light" | "dark") {
+                return Err(format!(
+                    "invalid theme {raw_theme:?}; expected one of: system, light, dark"
+                ));
+            }
+        }
+        if let Some(ref raw_lht) = self.last_host_theme {
+            let trimmed = raw_lht.trim();
+            if !matches!(trimmed, "light" | "dark") {
+                return Err(format!(
+                    "invalid lastHostTheme {raw_lht:?}; expected one of: light, dark"
+                ));
+            }
         }
         Ok(())
     }
@@ -408,6 +450,15 @@ fn parse_settings_object(
             .as_bool()
             .ok_or_else(|| "guardEnabled must be a boolean".to_string())?,
     };
+    let lock_auto_sleep = match obj
+        .get("lockAutoSleep")
+        .or_else(|| obj.get("lock_auto_sleep"))
+    {
+        None | Some(serde_json::Value::Null) => true,
+        Some(v) => v
+            .as_bool()
+            .ok_or_else(|| "lockAutoSleep must be a boolean".to_string())?,
+    };
     let thermal_bright_cap_pct = match obj.get("thermalBrightCapPct") {
         None | Some(serde_json::Value::Null) => 0,
         Some(v) => {
@@ -472,16 +523,46 @@ fn parse_settings_object(
             normalize_dismissed_confirms(&raw)?
         }
     };
+    let theme = match obj.get("theme") {
+        None | Some(serde_json::Value::Null) => default_theme(),
+        Some(v) => {
+            let s = v
+                .as_str()
+                .ok_or_else(|| "theme must be a string".to_string())?;
+            if !matches!(s, "system" | "light" | "dark") {
+                return Err(format!("invalid theme {s:?}"));
+            }
+            s.to_string()
+        }
+    };
+    let last_host_theme = match obj
+        .get("lastHostTheme")
+        .or_else(|| obj.get("last_host_theme"))
+    {
+        None | Some(serde_json::Value::Null) => default_last_host_theme(),
+        Some(v) => {
+            let s = v
+                .as_str()
+                .ok_or_else(|| "lastHostTheme must be a string".to_string())?;
+            if !matches!(s, "light" | "dark") {
+                return Err(format!("invalid lastHostTheme {s:?}"));
+            }
+            s.to_string()
+        }
+    };
     Ok(Settings {
         mode_override,
         max_jobs_override,
         ac_closed_profile,
         guard_enabled,
+        lock_auto_sleep,
         thermal_bright_cap_pct,
         lang,
         poll_interval_sec,
         bg_poll_interval_sec,
         dismissed_confirms,
+        theme,
+        last_host_theme,
     })
 }
 
@@ -546,6 +627,9 @@ pub fn write_settings(data_dir: &Path, patch: &SettingsPatch) -> io::Result<Sett
     if let Some(g) = patch.guard_enabled {
         next.guard_enabled = g;
     }
+    if let Some(las) = patch.lock_auto_sleep {
+        next.lock_auto_sleep = las;
+    }
     if let Some(cap) = patch.thermal_bright_cap_pct {
         next.thermal_bright_cap_pct = cap as u8;
     }
@@ -567,12 +651,20 @@ pub fn write_settings(data_dir: &Path, patch: &SettingsPatch) -> io::Result<Sett
         next.dismissed_confirms = normalize_dismissed_confirms(dc)
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
     }
+    if let Some(ref th) = patch.theme {
+        next.theme = th.trim().to_string();
+    }
+    if let Some(ref lht) = patch.last_host_theme {
+        next.last_host_theme = lht.trim().to_string();
+    }
     // Preserve any unknown/advanced JSON-only fields while writing canonical settings keys.
     if let Ok(serde_json::Value::Object(canonical)) = serde_json::to_value(&next) {
         if next.lang.is_none() {
             disk_map.remove("lang");
         }
         disk_map.remove("dismissed_confirms");
+        disk_map.remove("last_host_theme");
+        disk_map.remove("lock_auto_sleep");
         if next.dismissed_confirms.is_empty() {
             disk_map.remove("dismissedConfirms");
         }
@@ -624,6 +716,8 @@ pub struct GuardMachineState {
     pub pre_thermal_brightness: Option<f64>,
     #[serde(default, skip_serializing_if = "is_zero_f64")]
     pub last_restore_ts: f64,
+    #[serde(default, skip_serializing_if = "is_zero_f64")]
+    pub locked_awake_since_ts: f64,
 }
 
 impl Default for GuardMachineState {
@@ -636,6 +730,7 @@ impl Default for GuardMachineState {
             thermal_capped: false,
             pre_thermal_brightness: None,
             last_restore_ts: 0.0,
+            locked_awake_since_ts: 0.0,
         }
     }
 }
@@ -1070,6 +1165,7 @@ mod tests {
                 max_jobs_override: Some(3),
                 ac_closed_profile: Some("eco".into()),
                 guard_enabled: Some(false),
+                lock_auto_sleep: Some(false),
                 thermal_bright_cap_pct: Some(45),
                 lang: Some("zh-CN".into()),
                 poll_interval_sec: Some(10),
@@ -1079,13 +1175,18 @@ mod tests {
                     "mac_guard".into(),
                     "mac_lock".into(),
                 ]),
+                theme: Some("light".into()),
+                last_host_theme: Some("light".into()),
             },
         )
         .unwrap();
+        assert_eq!(s.theme, "light");
+        assert_eq!(s.last_host_theme, "light");
         assert_eq!(s.mode_override, "eco");
         assert_eq!(s.max_jobs_override, 3);
         assert_eq!(s.ac_closed_profile, "eco");
         assert!(!s.guard_enabled);
+        assert!(!s.lock_auto_sleep);
         assert_eq!(s.thermal_bright_cap_pct, 45);
         assert_eq!(s.lang.as_deref(), Some("zh-CN"));
         assert_eq!(s.poll_interval_sec, 10);

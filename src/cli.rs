@@ -277,6 +277,8 @@ fn cmd_status(args: &[String]) -> i32 {
                         "已熄屏，唤醒后恢复 {}%",
                         s.display.saved_percent.or(s.display.percent).unwrap_or(20)
                     )
+                } else if s.display.percent == Some(0) {
+                    "0%（亮屏 · 背光 0%）".to_string()
                 } else {
                     format!("{}%（亮屏中）", s.display.percent.unwrap_or(0))
                 }
@@ -349,6 +351,8 @@ fn cmd_status(args: &[String]) -> i32 {
                         "Screen Off, restores {}% on wake",
                         s.display.saved_percent.or(s.display.percent).unwrap_or(20)
                     )
+                } else if s.display.percent == Some(0) {
+                    "0% (Screen On · 0% Backlight)".to_string()
                 } else {
                     format!("{}% (Screen On)", s.display.percent.unwrap_or(0))
                 }

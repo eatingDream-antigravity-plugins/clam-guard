@@ -36,10 +36,11 @@ SEP-1865 MCP Apps UI requires client `capabilities.extensions["io.modelcontextpr
 - **Public tools (all MCP sessions)**:
   - `clamshell_panel` (`{ fresh?: boolean }`): Opens the live dashboard and returns current lid, power, thermal, fan, display, guard, and throttling telemetry.
   - `clamshell_set_brightness` (`{ percent: 0..100 }`): Sets built-in display brightness only when hardware confirms lid open and built-in display awake; otherwise safely updates the wake-restore target without lighting the screen.
+  - `clamshell_sleep_display` (`{}`): Turns off display power immediately (`pmset displaysleepnow`) without locking the session, sleeping the Mac, or altering `saved_brightness` (wakes at original brightness on pointer/key activity).
   - `clamshell_lock_screen` (`{}`): Locks the macOS screen immediately without sleeping background tasks (`SACLockScreenImmediate` -> `CGSession -suspend` -> `pmset displaysleepnow`). Polls `CGSSessionScreenIsLocked` and returns `{ ok, method, verified, status: "verified" | "submitted", locked_at_ms, serverMs }`; `pmset` fallback fails unless session lock is verified.
 - **App-only tools (enforced in both `tools/list` and `tools/call` — only available after SEP-1865 UI negotiation)**:
   - `clamshell_refresh` (`{ ifHash?: string (maxLength: 64), force?: boolean, fresh?: boolean }`)
-  - `clamshell_configure` (`{ modeOverride?: "auto" | "eco" | "utility" | "strict" | "normal", maxJobsOverride?: integer (0..64), acClosedProfile?: "utility" | "eco", guardEnabled?: boolean, thermalBrightCapPct?: integer (0..100), lang?: "auto" | "en" | "zh-CN" }`)
+  - `clamshell_configure` (`{ modeOverride?: "auto" | "eco" | "utility" | "strict" | "normal", maxJobsOverride?: integer (0..64), acClosedProfile?: "utility" | "eco", guardEnabled?: boolean, lockAutoSleep?: boolean, thermalBrightCapPct?: integer (0..100), theme?: "system" | "light" | "dark", lastHostTheme?: "light" | "dark", lang?: "auto" | "en" | "zh-CN" }`)
 
 ### Telemetry Accuracy Notes
 

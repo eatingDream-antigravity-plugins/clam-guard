@@ -37,11 +37,12 @@ Generic stdio MCP configuration (`mcpServers`):
 Public tools (all MCP sessions):
 - `clamshell_panel` (`{ fresh?: boolean }`): Opens the live dashboard and reports lid, power, thermal, fan, display guard, and active throttle tier.
 - `clamshell_set_brightness` (`{ percent: 0..100 }`): Sets built-in display brightness (`0`–`100%`) immediately when open, or updates wake-restore level while closed without lighting the screen.
+- `clamshell_sleep_display` (`{}`): Turns off display power immediately via `pmset displaysleepnow` without locking or altering `saved_brightness`.
 - `clamshell_lock_screen` (`{}`): Locks the screen immediately without sleeping background jobs (call only when explicitly requested).
 
 App-only tools (available only after SEP-1865 UI negotiation):
 - `clamshell_refresh` (`{ ifHash?: string, force?: boolean, fresh?: boolean }`): ETag-deduplicated telemetry polling.
-- `clamshell_configure` (`{ modeOverride?, maxJobsOverride?, acClosedProfile?, guardEnabled?, thermalBrightCapPct?, lang? }`): Persist policy, display guard, thermal cap, and language settings.
+- `clamshell_configure` (`{ modeOverride?, maxJobsOverride?, acClosedProfile?, guardEnabled?, lockAutoSleep?, thermalBrightCapPct?, theme?, lastHostTheme?, lang? }`): Persist policy, 24/7 display guard, lock auto-sleep, thermal cap, theme, and language settings.
 
 ## CLI Subcommands
 
