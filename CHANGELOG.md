@@ -2,6 +2,13 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.6.1](https://github.com/eatingDream-antigravity-plugins/clam-guard/compare/v1.6.0...v1.6.1) (2026-11-28)
+
+
+### Bug Fixes
+
+* separate hardware screen-off from 0% backlight, add lock auto-sleep, and compact theme UI ([#39](https://github.com/eatingDream-antigravity-plugins/clam-guard/issues/39)) ([7743d11](https://github.com/eatingDream-antigravity-plugins/clam-guard/commit/7743d116333dc1893b9ffd817480ad887f34277d))
+
 ## [1.6.0](https://github.com/eatingDream-antigravity-plugins/clam-guard/compare/v1.5.2...v1.6.0) (2026-11-28)
 
 
