@@ -433,6 +433,9 @@ mod tests {
                 battery_detail: String::new(),
                 thermal_state: "ok".into(),
                 thermal_pressure: "nominal".into(),
+                temperature_c: Some(41.8),
+                screen_locked: Some(false),
+                display_asleep: Some(false),
                 cpu_speed_limit_pct: None,
                 low_power_mode: "0".into(),
                 memory: MemorySummary {

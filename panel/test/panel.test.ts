@@ -34,6 +34,9 @@ import {
   computeOptimisticState,
   describeFanState,
   describeGuardStatus,
+  describeSessionDisplay,
+  describeThrottleSummary,
+  formatThermalDisplay,
   resolvePanelLang,
 } from "../model.ts";
 import type { PanelSnapshot } from "../model.ts";
@@ -50,6 +53,7 @@ interface FakeElement {
   id: string;
   disabled: boolean;
   hidden: boolean;
+  checked?: boolean;
   tabIndex: number;
   className: string;
   title: string;
@@ -58,6 +62,7 @@ interface FakeElement {
   _textWrites?: number;
   _children?: unknown[];
   textContent: string;
+  focus?: () => void;
   setAttribute(k: string, v: string): void;
   getAttribute(k: string): string | null;
   removeAttribute(k: string): void;
@@ -152,10 +157,11 @@ describe("Clam Guard Panel: Adaptive Polling, Brightness Coalescing, Fan Ownersh
     assert.equal(timers.size, 1);
 
     hidden = false;
-    wallClock += 500;
+    wallClock += 50; // Even within REVEAL_THROTTLE_MS (250ms), visibilitychange (!hidden) triggers 0ms refresh & resets cadence!
     poller.handleVisibilityChange(false);
     assert.equal(fetchCalls.length, 3);
     assert.deepEqual(fetchCalls[2], { force: true, reason: "visibility" });
+    assert.equal(poller.getMetrics().currentIntervalMs, POLL_INTERVAL_FAST_MS);
     (pending as ((res: { unchanged?: boolean; serverMs?: number }, deltaMs: number) => void) | null)?.(
       { unchanged: false, serverMs: 5 },
       25
@@ -589,21 +595,28 @@ describe("Clam Guard Panel: Adaptive Polling, Brightness Coalescing, Fan Ownersh
 
     const appRoot = mkEl("app");
     for (const id of [
-      "shell", "emp", "emp-msg", "emp-btn", "swp",
+      "boot-shell", "shell", "emp", "emp-msg", "emp-btn", "swp",
       "hd", "hs", "fb", "fb-p", "fb-d", "fb-t", "fb-r",
-      "auto-chip", "auto-lbl", "lang-grp", "refresh-btn",
+      "auto-chip", "auto-lbl", "lang-grp", "cfg-btn", "refresh-btn",
       "bnr", "bnr-t", "bnr-act", "bnr-x",
-      "k0", "h-lid-d", "h-lid", "k1", "h-pwr-d", "h-pwr", "hbb", "hbf",
-      "k2", "h-thm-d", "h-thm", "k3", "h-grd-d", "h-grd",
-      "k4", "bt", "bv", "bright-track", "prs-grp", "bc", "k5", "gs", "guard-btn", "lock-btn", "k6",
-      "k7", "mb", "mode-rail", "k8", "ar", "jd", "sv", "ji",
+      "k0", "h-lid-d", "h-lid", "h-lid-s",
+      "k1", "h-scr-d", "h-scr", "h-scr-s",
+      "k2", "h-thm-d", "h-thm", "h-fan-s",
+      "k3", "h-pwr-d", "h-pwr", "hbb", "hbf", "h-pwr-s",
+      "k4", "bt", "bv", "bright-track", "prs-grp", "bc", "scr-foot", "lock-btn", "k6",
+      "k5", "h-grd", "gs", "guard-btn", "tc-lbl", "tc-grp", "int-lbl", "int-btn",
+      "k7", "mb", "m-sum", "mode-rail", "ac-row", "ac-lbl", "ac-grp", "k8", "ar", "jd", "sv", "ji",
       "fan-card", "k9", "frpm", "fth", "frow2", "ka", "fctrl", "fown", "fcap",
       "diag-tray", "kb", "tp", "kc", "dmu", "dmt", "dmf", "dc",
-      "kd", "dld", "dsp", "ds", "dlm", "ke", "ac-grp", "de", "dh", "dhi", "ht", "ft",
+      "kd", "dld", "dsp", "ds", "dlm", "de", "dh", "dhi", "ht", "ft",
+      "cfm-ov", "cfm-t", "cfm-b", "cfm-chk", "cfm-rem", "cfm-no", "cfm-ok",
     ]) {
       const e = mkEl(id);
       if (id === "lock-btn") e.setAttribute("data-a", "lock");
       if (id === "guard-btn") e.setAttribute("data-a", "guard");
+      if (id === "cfm-ok") e.setAttribute("data-a", "cfm-ok");
+      if (id === "cfm-no") e.setAttribute("data-a", "cfm-no");
+      if (id === "cfm-ov") e.hidden = true;
       if (id === "auto-chip") e.lastElementChild = byId.get("auto-lbl") || mkEl("auto-lbl");
     }
 
@@ -702,6 +715,9 @@ describe("Clam Guard Panel: Adaptive Polling, Brightness Coalescing, Fan Ownersh
       batteryPct: 95,
       thermalState: "ok",
       thermalPressure: "nominal",
+      temperatureC: 41.8,
+      screenLocked: false,
+      displayAsleep: false,
       lowPowerMode: "0",
       cpuTopology: { total: 10, performanceCores: 6, efficiencyCores: 4 },
       host: {
@@ -818,7 +834,15 @@ describe("Clam Guard Panel: Adaptive Polling, Brightness Coalescing, Fan Ownersh
     await new Promise((r) => setImmediate(r));
 
     assert.equal(byId.get("h-lid")!.textContent, "Open");
-    assert.equal(byId.get("frpm")!.textContent, "L 2,140 · R 2,210 rpm");
+    assert.equal(byId.get("h-lid-s")!.textContent, "Stay-awake on");
+    assert.equal(byId.get("h-scr")!.textContent, "Screen On · Unlocked");
+    assert.equal(byId.get("h-thm")!.textContent, "Nominal · 41.8°C");
+    assert.equal(byId.get("h-fan-s")!.textContent, "L 2,140 · R 2,210 RPM");
+    assert.equal(byId.get("h-pwr")!.textContent, "AC Power 95%");
+    assert.equal(byId.get("ac-row")!.hidden, false, "When lid closes row must show under Auto mode");
+    assert.equal(byId.get("guard-btn")!.textContent, "Disable Guard");
+    assert.equal(byId.get("bt")!.textContent, "Screen On");
+    assert.equal(byId.get("frpm")!.textContent, "L 2,140 · R 2,210 RPM");
     assert.equal(byId.get("fctrl")!.textContent, "macOS (auto)");
     assert.equal(byId.get("fown")!.textContent, "Read-only");
     assert.equal(byId.get("fown")!.getAttribute("data-k"), "in");
@@ -869,10 +893,11 @@ describe("Clam Guard Panel: Adaptive Polling, Brightness Coalescing, Fan Ownersh
     await new Promise((r) => setImmediate(r));
     await new Promise((r) => setImmediate(r));
     assert.equal(byId.get("h-lid")!.textContent, "Closed");
-    assert.equal(byId.get("h-grd")!.textContent, "Paused");
+    assert.equal(byId.get("h-grd")!.textContent, "Disabled");
+    assert.equal(byId.get("guard-btn")!.textContent, "Enable Guard");
     assert.equal(byId.get("auto-chip")!.getAttribute("data-ps"), "true", "data-ps must reflect real guard-paused state");
     assert.equal(byId.get("guard-btn")!.getAttribute("data-ps"), "true");
-    assert.equal(byId.get("frpm")!.textContent, "L 3,200 · R 3,350 rpm");
+    assert.equal(byId.get("frpm")!.textContent, "L 3,200 · R 3,350 RPM");
     assert.equal(byId.get("fctrl")!.textContent, "Macs Fan Control");
     assert.equal(byId.get("fown")!.textContent, "External");
     assert.equal(byId.get("fown")!.getAttribute("data-k"), "wn");
@@ -901,7 +926,7 @@ describe("Clam Guard Panel: Adaptive Polling, Brightness Coalescing, Fan Ownersh
     bgTimerFanless.fn();
     await new Promise((r) => setImmediate(r));
     await new Promise((r) => setImmediate(r));
-    assert.equal(byId.get("frpm")!.textContent, "No fans (passive cooling)");
+    assert.equal(byId.get("frpm")!.textContent, "Passive cooling");
     assert.equal(byId.get("frow2")!.hidden, true);
 
     // 4. 3 consecutive background poll failures show disconnected wn banner; recovery shows ✓ Reconnected
@@ -955,15 +980,67 @@ describe("Clam Guard Panel: Adaptive Polling, Brightness Coalescing, Fan Ownersh
     assert.equal(rpcCalls[rpcCalls.length - 1].name, "clamshell_refresh");
     assert.equal(rpcCalls[rpcCalls.length - 1].arguments.fresh, true);
 
-    // 6. Lock button in Display footer calls clamshell_lock_screen and updates #fb-t (zero innerHTML)
+    // 6. Lock button opens first-time confirmation modal; canceling sends 0 RPC; confirming with Don't ask again persists dismissedConfirms and locks!
     const lockBtn = byId.get("lock-btn")!;
     appRoot.dispatch("click", { target: { closest: () => lockBtn } });
-    await new Promise((r) => setImmediate(r));
-    await new Promise((r) => setImmediate(r));
-    assert.equal(rpcCalls[rpcCalls.length - 1].name, "clamshell_lock_screen");
-    assert.equal(byId.get("fb-t")!.textContent, "✓ Locked");
+    assert.equal(byId.get("cfm-ov")!.hidden, false, "first lock click must open confirmation dialog");
+    assert.ok(!rpcCalls.some((c) => c.name === "clamshell_lock_screen"), "must not lock before confirmation");
+    appRoot.dispatch("click", { target: { closest: () => byId.get("cfm-no")! } });
+    assert.equal(byId.get("cfm-ov")!.hidden, true, "cancel must close dialog");
+    assert.ok(!rpcCalls.some((c) => c.name === "clamshell_lock_screen"));
 
-    // 7. flushQueue transient error with concurrent pendingPatch preserves failed fields
+    // Confirm with Don't ask again checked
+    configureHandlers.push((id, args) => {
+      setImmediate(() =>
+        emitWin("message", {
+          source: fakeParent,
+          data: {
+            jsonrpc: "2.0",
+            id,
+            result: {
+              content: [{ type: "text", text: "ok" }],
+              structuredContent: {
+                ...boot,
+                settings: { ...boot.settings, ...args },
+                hash: "h-dc1",
+                serverMs: 1,
+              },
+            },
+          },
+        })
+      );
+    });
+    appRoot.dispatch("click", { target: { closest: () => lockBtn } });
+    byId.get("cfm-chk")!.checked = true;
+    appRoot.dispatch("click", { target: { closest: () => byId.get("cfm-ok")! } });
+    await new Promise((r) => setImmediate(r));
+    await new Promise((r) => setImmediate(r));
+    assert.ok(rpcCalls.some((c) => c.name === "clamshell_lock_screen"));
+    assert.ok(
+      rpcCalls.some(
+        (c) =>
+          c.name === "clamshell_configure" &&
+          Array.isArray(c.arguments.dismissedConfirms) &&
+          c.arguments.dismissedConfirms.includes("mac_lock")
+      ),
+      "checking Don't ask again must persist dismissedConfirms via clamshell_configure"
+    );
+    assert.equal(byId.get("fb-t")!.textContent, "✓ Locked");
+    assert.ok(byId.get("h-scr")!.textContent.includes("Locked"));
+    assert.equal(byId.get("lock-btn")!.disabled, true, "lock button must disable when screenLocked === true");
+    assert.equal(byId.get("k6")!.textContent, "Locked");
+
+    // Routine 50% brightness preset NEVER prompts; 0% brightness preset DOES prompt!
+    const br50 = mkEl("b-50", { "data-br": "50" });
+    appRoot.dispatch("click", { target: { closest: () => br50 } });
+    assert.equal(byId.get("cfm-ov")!.hidden, true, "50% brightness must never prompt");
+    const br0 = mkEl("b-0", { "data-br": "0" });
+    appRoot.dispatch("click", { target: { closest: () => br0 } });
+    assert.equal(byId.get("cfm-ov")!.hidden, false, "0% brightness must prompt on first trigger");
+    appRoot.dispatch("click", { target: { closest: () => byId.get("cfm-no")! } });
+    assert.equal(byId.get("cfm-ov")!.hidden, true);
+
+    // 7. flushQueue transient error with concurrent pendingPatch preserves failed fields (and manual mode hides #ac-row!)
     let failFirstCfg: (() => void) | null = null;
     configureHandlers.push((id) => {
       failFirstCfg = () =>
@@ -1006,15 +1083,19 @@ describe("Clam Guard Panel: Adaptive Polling, Brightness Coalescing, Fan Ownersh
     const ecoBtn = mkEl("m-eco", { "data-m": "eco" });
     const guardBtn = byId.get("guard-btn")!;
     appRoot.dispatch("click", { target: { closest: () => ecoBtn } });
+    assert.equal(byId.get("cfm-ov")!.hidden, true, "mode switch must never prompt");
+    assert.equal(byId.get("ac-row")!.hidden, true, "manual mode must hide When lid closes row");
     appRoot.dispatch("click", { target: { closest: () => guardBtn } });
+    assert.equal(byId.get("cfm-ov")!.hidden, false, "guard toggle must prompt on first trigger");
+    appRoot.dispatch("click", { target: { closest: () => byId.get("cfm-ok")! } });
     assert.ok(failFirstCfg);
     (failFirstCfg as () => void)();
     await new Promise((r) => setImmediate(r));
     await new Promise((r) => setImmediate(r));
     await new Promise((r) => setImmediate(r));
     const cfgCalls = rpcCalls.filter((c) => c.name === "clamshell_configure");
-    assert.equal(cfgCalls.length, 2);
-    assert.deepEqual({ ...cfgCalls[1].arguments }, { modeOverride: "eco", guardEnabled: false });
+    assert.equal(cfgCalls.length, 3);
+    assert.deepEqual({ ...cfgCalls[2].arguments }, { modeOverride: "eco", guardEnabled: false });
     assert.equal(byId.get("fb-t")!.textContent, "✓ Saved");
 
     // 8. Teardown cleanly disconnects observers
@@ -1094,9 +1175,9 @@ describe("Clam Guard Panel: Adaptive Polling, Brightness Coalescing, Fan Ownersh
       };
       const appRoot = mkEl("app");
       for (const id of [
-        "shell", "emp", "emp-msg", "emp-btn", "swp", "hd", "hs", "fb", "fb-p", "fb-d", "fb-t", "fb-r",
+        "boot-shell", "shell", "emp", "emp-msg", "emp-btn", "swp", "hd", "hs", "fb", "fb-p", "fb-d", "fb-t", "fb-r",
         "auto-chip", "auto-lbl", "lang-grp", "refresh-btn", "bnr", "bnr-t", "bnr-act", "bnr-x",
-        "k0", "h-lid-d", "h-lid", "k1", "h-pwr-d", "h-pwr", "hbb", "hbf", "k2", "h-thm-d", "h-thm", "k3", "h-grd-d", "h-grd",
+        "k0", "h-lid-d", "h-lid", "h-lid-s", "k1", "h-pwr-d", "h-pwr", "hbb", "hbf", "k2", "h-thm-d", "h-thm", "k3", "h-grd-d", "h-grd",
         "k4", "bt", "bv", "bright-track", "prs-grp", "bc", "k5", "gs", "guard-btn", "lock-btn", "k6",
         "k7", "mb", "mode-rail", "k8", "ar", "jd", "sv", "ji", "fan-card", "k9", "frpm", "fth", "frow2", "ka", "fctrl", "fown", "fcap",
         "diag-tray", "kb", "tp", "kc", "dmu", "dmt", "dmf", "dc", "kd", "dld", "dsp", "ds", "dlm", "ke", "ac-grp", "de", "dh", "dhi", "ht", "ft",
@@ -1306,17 +1387,47 @@ describe("Clam Guard Panel: Adaptive Polling, Brightness Coalescing, Fan Ownersh
       "zh-CN"
     );
 
-    assert.equal(describeGuardStatus({ settings: { guardEnabled: false } }, 80, "en"), "Guard paused");
+    assert.equal(describeGuardStatus({ settings: { guardEnabled: false } }, 80, "en"), "Guard disabled");
     assert.equal(
       describeGuardStatus({ guardStatus: "protecting", settings: { guardEnabled: true } }, 65, "zh-CN"),
-      "保持熄屏 · 唤醒后 65%"
+      "保持熄屏 · 唤醒恢复 65%"
+    );
+    assert.equal(
+      describeThrottleSummary(
+        { settings: { modeOverride: "auto", acClosedProfile: "utility" }, policy: { maxJobs: 8 }, cpuTopology: { total: 8 } },
+        "zh-CN"
+      ),
+      "开盖全速 / 合盖温和 · 上限 8 线程"
+    );
+    assert.equal(
+      describeThrottleSummary(
+        { settings: { modeOverride: "eco" }, policy: { profile: "eco", maxJobs: 2 }, cpuTopology: { total: 8 } },
+        "en"
+      ),
+      "Manual Eco · Max 2 jobs"
+    );
+    assert.deepEqual(
+      formatThermalDisplay({ thermalPressure: "nominal", temperatureC: 41.8 }, "en"),
+      ["Nominal · 41.8°C", "ok"]
+    );
+    assert.deepEqual(
+      formatThermalDisplay({ thermalPressure: "nominal", temperatureC: 41.8 }, "zh-CN"),
+      ["正常 · 41.8°C", "ok"]
+    );
+    assert.equal(
+      describeSessionDisplay({ displayAsleep: true, screenLocked: true }, "zh-CN").combined,
+      "已熄屏 · 已锁屏"
+    );
+    assert.equal(
+      describeSessionDisplay({ displayAsleep: false, screenLocked: false }, "en").combined,
+      "Screen On · Unlocked"
     );
 
     // Fan states: fanless, active dual RPM, Macs Fan Control yield, unavailable
     const fanless = describeFanState({ status: "fanless", fans: [], ownershipMode: "observer", readOnly: true }, "en", true);
-    assert.equal(fanless.rpmText, "No fans (passive cooling)");
+    assert.equal(fanless.rpmText, "Passive cooling");
     assert.equal(fanless.showController, false);
-    assert.ok(fanless.caption.includes("guard paused"));
+    assert.ok(fanless.caption.includes("guard disabled"));
 
     const dual = describeFanState(
       {
@@ -1334,7 +1445,7 @@ describe("Clam Guard Panel: Adaptive Polling, Brightness Coalescing, Fan Ownersh
       },
       "en"
     );
-    assert.equal(dual.rpmText, "L 2,140 · R 2,210 rpm");
+    assert.equal(dual.rpmText, "L 2,140 · R 2,210 RPM");
     assert.equal(dual.controller, "macOS (auto)");
     assert.equal(dual.badgeText, "Read-only");
     assert.equal(dual.badgeKind, "in");
@@ -1356,7 +1467,7 @@ describe("Clam Guard Panel: Adaptive Polling, Brightness Coalescing, Fan Ownersh
       },
       "zh-CN"
     );
-    assert.equal(yieldMfc.rpmText, "左 4,200 · 右 4,300 rpm");
+    assert.equal(yieldMfc.rpmText, "左 4,200 · 右 4,300 RPM");
     assert.equal(yieldMfc.controller, "Macs Fan Control");
     assert.equal(yieldMfc.badgeText, "外部控制");
     assert.equal(yieldMfc.badgeKind, "wn");
@@ -1379,7 +1490,7 @@ describe("Clam Guard Panel: Adaptive Polling, Brightness Coalescing, Fan Ownersh
     assert.equal(unavail.controller, "Unknown");
     assert.equal(unavail.badgeKind, "in");
     assert.equal(unavail.showController, true);
-    assert.ok(unavail.caption.includes("guard paused"));
+    assert.ok(unavail.caption.includes("guard disabled"));
 
     const base: PanelSnapshot = {
       lidState: "open",
@@ -1643,9 +1754,9 @@ describe("Clam Guard Panel: Adaptive Polling, Brightness Coalescing, Fan Ownersh
       };
       const appRoot = mkEl("app");
       for (const id of [
-        "shell", "emp", "emp-msg", "emp-btn", "swp", "hd", "hs", "fb", "fb-p", "fb-d", "fb-t", "fb-r",
+        "boot-shell", "shell", "emp", "emp-msg", "emp-btn", "swp", "hd", "hs", "fb", "fb-p", "fb-d", "fb-t", "fb-r",
         "auto-chip", "auto-lbl", "lang-grp", "refresh-btn", "bnr", "bnr-t", "bnr-act", "bnr-x",
-        "k0", "h-lid-d", "h-lid", "k1", "h-pwr-d", "h-pwr", "hbb", "hbf", "k2", "h-thm-d", "h-thm", "k3", "h-grd-d", "h-grd",
+        "k0", "h-lid-d", "h-lid", "h-lid-s", "k1", "h-pwr-d", "h-pwr", "hbb", "hbf", "k2", "h-thm-d", "h-thm", "k3", "h-grd-d", "h-grd",
         "k4", "bt", "bv", "bright-track", "prs-grp", "bc", "k5", "gs", "guard-btn", "lock-btn", "k6",
         "k7", "mb", "mode-rail", "k8", "ar", "jd", "sv", "ji", "fan-card", "k9", "frpm", "fth", "frow2", "ka", "fctrl", "fown", "fcap",
         "diag-tray", "kb", "tp", "kc", "dmu", "dmt", "dmf", "dc", "kd", "dld", "dsp", "ds", "dlm", "ke", "ac-grp", "de", "dh", "dhi", "ht", "ft",

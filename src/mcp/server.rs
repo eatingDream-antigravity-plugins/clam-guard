@@ -14,6 +14,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 pub const DEFAULT_SERVE_GUARD_INTERVAL_MS: u64 = 5_000;
+#[cfg(not(test))]
+pub const DEFAULT_SERVE_SWR_INTERVAL_MS: u64 = 15_000;
 pub const MAX_STDIN_LINE_BYTES: usize = 1024 * 1024;
 pub const MAX_JSONRPC_BATCH_LEN: usize = 32;
 
@@ -377,6 +379,32 @@ pub fn serve_stdio(data_dir: PathBuf, panel_html_override: Option<PathBuf>) -> i
             });
     }
 
+    // Lightweight 15s background SWR refresher so reopening after long idle on Remote Control
+    // always finds `< 15s`-fresh telemetry in memory (`0` background loops under unit tests).
+    #[cfg(not(test))]
+    let swr_handle = {
+        let e = Arc::clone(&engine);
+        let stop = Arc::clone(&stop_guard);
+        let swr_interval_ms = std::env::var("MAC_CLAMSHELL_SWR_INTERVAL_MS")
+            .ok()
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .unwrap_or(DEFAULT_SERVE_SWR_INTERVAL_MS)
+            .clamp(1_000, 300_000);
+        let swr_dur = Duration::from_millis(swr_interval_ms);
+        std::thread::Builder::new()
+            .name("clamshell-swr-loop".into())
+            .spawn(move || {
+                while !stop.load(Ordering::SeqCst) {
+                    e.wait_guard_interval(swr_dur, &stop);
+                    if stop.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    let _ = e.collect(false);
+                }
+            })
+            .ok()
+    };
+
     let stdin = io::stdin();
     let stdout = Arc::new(Mutex::new(BufWriter::new(io::stdout())));
     let mut line_buf = Vec::new();
@@ -457,6 +485,10 @@ pub fn serve_stdio(data_dir: PathBuf, panel_html_override: Option<PathBuf>) -> i
     if let Some(h) = guard_handle {
         let _ = h.join();
     }
+    #[cfg(not(test))]
+    if let Some(h) = swr_handle {
+        let _ = h.join();
+    }
 
     io_res
 }
@@ -497,6 +529,9 @@ mod tests {
                 battery_detail: "-InternalBattery-0\t88%; discharging".into(),
                 thermal_state: "ok".into(),
                 thermal_pressure: "nominal".into(),
+                temperature_c: Some(41.8),
+                screen_locked: Some(false),
+                display_asleep: Some(self.lid_closed),
                 cpu_speed_limit_pct: None,
                 low_power_mode: "0".into(),
                 memory: MemorySummary {

@@ -1,6 +1,6 @@
 # Clam Guard (mac-clamshell-mcp)
 
-> Native Rust macOS MCP server, SEP-1865 side panel, CLI command wrapper, read-only AppleSMC fan telemetry (separating fan-control apps from monitors and reporting explicit SMC mode), external-display-safe closed-lid guard, adaptive build throttling, safe brightness control, and session-checked screen locking without sleeping background jobs. Homepage: https://clamguard.eatingdream.dev
+> Native Rust macOS MCP server, zero-flash SEP-1865 side panel, CLI command wrapper, real-time IOKit SoC temperature (`temperatureC`), session lock (`screenLocked`), and display power (`displayAsleep`) telemetry, read-only AppleSMC fan telemetry (separating fan-control apps from monitors and reporting explicit SMC mode), external-display-safe closed-lid guard, adaptive build throttling, safe brightness control, and session-checked screen locking without sleeping background jobs. Homepage: https://clamguard.eatingdream.dev
 
 ## For AI Agents
 

@@ -231,7 +231,7 @@ pub fn list_tools_json(apps_capable: bool) -> Value {
             {
                 "name": "clamshell_panel",
                 "title": "Clam Guard",
-                "description": "Open the Clam Guard live dashboard showing macOS lid state, power/battery, thermal pressure, read-only fan telemetry, built-in display brightness, display guard status, CPU/memory load, and active throttling profile.",
+                "description": "Open the Clam Guard live dashboard showing macOS lid state, screen lock, display sleep, power/battery, real-time SoC temperature (°C) and thermal pressure, read-only fan RPM, built-in display brightness, display guard status, CPU/memory load, and active throttling profile.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -255,7 +255,7 @@ pub fn list_tools_json(apps_capable: bool) -> Value {
             {
                 "name": "clamshell_refresh",
                 "title": "Refresh Clamshell Telemetry",
-                "description": "Fetch fresh macOS lid, power, thermal pressure, fan readings, display brightness, guard status, and policy telemetry. Pass ifHash to receive a minimal { unchanged: true } payload when state has not changed.",
+                "description": "Fetch fresh macOS lid, screen lock, display power, battery, SoC temperature (°C), thermal pressure, fan readings, display brightness, guard status, and policy telemetry. Pass ifHash to receive a minimal { unchanged: true } payload when state has not changed.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -328,6 +328,17 @@ pub fn list_tools_json(apps_capable: bool) -> Value {
                             "minimum": -1,
                             "maximum": 3600,
                             "description": "Background panel refresh interval in seconds (0 uses adaptive auto polling, -1 pauses background refresh)."
+                        },
+                        "dismissedConfirms": {
+                            "type": "array",
+                            "maxItems": 32,
+                            "items": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 48,
+                                "pattern": "^[a-z0-9_-]+$"
+                            },
+                            "description": "Persisted first-time confirmation keys dismissed via Don't ask again."
                         }
                     },
                     "additionalProperties": false
@@ -389,8 +400,8 @@ struct RefreshArgs {
 
 fn tool_error(lang: Lang, kind: &str, detail: impl Into<String>) -> Value {
     let msg = match (lang, kind) {
-        (Lang::ZhCn, "no_builtin_display") => "这台 Mac 没有内建屏幕。",
-        (Lang::En, "no_builtin_display") => "This Mac has no built-in screen.",
+        (Lang::ZhCn, "no_builtin_display") => "当前 Mac 没有内建屏幕。",
+        (Lang::En, "no_builtin_display") => "No built-in display detected on this Mac.",
         (Lang::ZhCn, "invalid_brightness") => "亮度需在 0 到 100 之间。",
         (Lang::En, "invalid_brightness") => "Brightness must be between 0 and 100.",
         (Lang::ZhCn, "config_failed") => "设置保存失败。",
@@ -421,8 +432,8 @@ pub fn call_tool_json<P: ProbeBackend + 'static, D: DisplayBackend + 'static>(
 ) -> Value {
     match name {
         "clamshell_panel" => {
-            let fresh = args.get("fresh").and_then(|v| v.as_bool()).unwrap_or(false);
-            let collected = engine.collect(fresh);
+            let explicit_fresh = args.get("fresh").and_then(|v| v.as_bool());
+            let collected = engine.collect_panel_open(explicit_fresh);
             let mut sc = serde_json::to_value(&*collected.snapshot).unwrap_or_else(|_| json!({}));
             if let Some(obj) = sc.as_object_mut() {
                 obj.insert("unchanged".into(), json!(false));
@@ -547,13 +558,13 @@ pub fn call_tool_json<P: ProbeBackend + 'static, D: DisplayBackend + 'static>(
                     }
                     let note = match (lang, action.mode.as_str()) {
                         (Lang::ZhCn, "saved_target") => {
-                            format!("屏幕唤醒后亮度恢复到 {}%。", action.saved_percent)
+                            format!("屏幕唤醒后亮度将恢复为 {}%。", action.saved_percent)
                         }
                         (Lang::ZhCn, _) => {
                             format!("亮度已设为 {}%。", action.percent.unwrap_or(clamped))
                         }
                         (Lang::En, "saved_target") => format!(
-                            "Brightness will go back to {}% when the screen wakes.",
+                            "Brightness will restore to {}% on wake.",
                             action.saved_percent
                         ),
                         (Lang::En, _) => {
@@ -581,15 +592,16 @@ pub fn call_tool_json<P: ProbeBackend + 'static, D: DisplayBackend + 'static>(
                 let verified = outcome.verified;
                 let status = if verified { "verified" } else { "submitted" };
                 let text = match (engine.detect_lang(), verified) {
-                    (Lang::ZhCn, true) => "已锁屏，Mac 保持唤醒，后台任务照常运行。".to_string(),
+                    (Lang::ZhCn, true) => "已锁屏，Mac 保持唤醒，后台任务继续运行。".to_string(),
                     (Lang::ZhCn, false) => {
-                        "已发送锁屏，但没能确认是否锁上。Mac 保持唤醒。".to_string()
+                        "已发送锁屏请求（待系统确认），Mac 保持唤醒。".to_string()
                     }
                     (Lang::En, true) => {
                         "Screen locked. Your Mac stays awake for background tasks.".to_string()
                     }
                     (Lang::En, false) => {
-                        "Lock sent, but couldn't confirm it. Your Mac stays awake.".to_string()
+                        "Lock request sent (awaiting session confirmation). Your Mac stays awake."
+                            .to_string()
                     }
                 };
                 json!({

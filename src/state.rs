@@ -11,6 +11,8 @@ static TMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
 pub const VALID_MODES: &[&str] = &["auto", "eco", "utility", "strict", "normal"];
 pub const VALID_AC_PROFILES: &[&str] = &["utility", "eco"];
+pub const MAX_DISMISSED_CONFIRMS: usize = 32;
+pub const MAX_DISMISSED_KEY_LEN: usize = 48;
 pub const MAX_SETTINGS_FILE_BYTES: usize = 64 * 1024;
 pub const MAX_STATE_FILE_BYTES: usize = 16 * 1024;
 pub const MAX_PLIST_FILE_BYTES: usize = 64 * 1024;
@@ -165,6 +167,12 @@ pub struct Settings {
     pub poll_interval_sec: u32,
     #[serde(default)]
     pub bg_poll_interval_sec: i32,
+    #[serde(
+        default,
+        alias = "dismissed_confirms",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub dismissed_confirms: Vec<String>,
 }
 
 fn default_mode_override() -> String {
@@ -190,8 +198,36 @@ impl Default for Settings {
             lang: None,
             poll_interval_sec: 0,
             bg_poll_interval_sec: 0,
+            dismissed_confirms: Vec::new(),
         }
     }
+}
+
+pub fn normalize_dismissed_confirms(raw: &[String]) -> Result<Vec<String>, String> {
+    if raw.len() > MAX_DISMISSED_CONFIRMS {
+        return Err(format!(
+            "invalid dismissedConfirms length {}; expected at most {MAX_DISMISSED_CONFIRMS}",
+            raw.len()
+        ));
+    }
+    let mut out = Vec::with_capacity(raw.len());
+    for item in raw {
+        let key = item.trim();
+        if key.is_empty()
+            || key.len() > MAX_DISMISSED_KEY_LEN
+            || !key
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-')
+        {
+            return Err(format!(
+                "invalid dismissedConfirms key {item:?}; expected 1..={MAX_DISMISSED_KEY_LEN} lowercase ASCII [a-z0-9_-]"
+            ));
+        }
+        if !out.iter().any(|existing: &String| existing == key) {
+            out.push(key.to_string());
+        }
+    }
+    Ok(out)
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -205,6 +241,8 @@ pub struct SettingsPatch {
     pub lang: Option<String>,
     pub poll_interval_sec: Option<i64>,
     pub bg_poll_interval_sec: Option<i64>,
+    #[serde(default, alias = "dismissed_confirms")]
+    pub dismissed_confirms: Option<Vec<String>>,
 }
 
 impl SettingsPatch {
@@ -266,6 +304,9 @@ impl SettingsPatch {
                     "invalid bgPollIntervalSec {bp}; expected integer in -1..=3600"
                 ));
             }
+        }
+        if let Some(ref dc) = self.dismissed_confirms {
+            normalize_dismissed_confirms(dc)?;
         }
         Ok(())
     }
@@ -412,6 +453,25 @@ fn parse_settings_object(
             n as i32
         }
     };
+    let dismissed_confirms = match obj
+        .get("dismissedConfirms")
+        .or_else(|| obj.get("dismissed_confirms"))
+    {
+        None | Some(serde_json::Value::Null) => Vec::new(),
+        Some(v) => {
+            let arr = v
+                .as_array()
+                .ok_or_else(|| "dismissedConfirms must be an array of strings".to_string())?;
+            let mut raw = Vec::with_capacity(arr.len());
+            for item in arr {
+                let s = item
+                    .as_str()
+                    .ok_or_else(|| "dismissedConfirms items must be strings".to_string())?;
+                raw.push(s.to_string());
+            }
+            normalize_dismissed_confirms(&raw)?
+        }
+    };
     Ok(Settings {
         mode_override,
         max_jobs_override,
@@ -421,6 +481,7 @@ fn parse_settings_object(
         lang,
         poll_interval_sec,
         bg_poll_interval_sec,
+        dismissed_confirms,
     })
 }
 
@@ -502,10 +563,18 @@ pub fn write_settings(data_dir: &Path, patch: &SettingsPatch) -> io::Result<Sett
     if let Some(bp) = patch.bg_poll_interval_sec {
         next.bg_poll_interval_sec = bp as i32;
     }
+    if let Some(ref dc) = patch.dismissed_confirms {
+        next.dismissed_confirms = normalize_dismissed_confirms(dc)
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
+    }
     // Preserve any unknown/advanced JSON-only fields while writing canonical settings keys.
     if let Ok(serde_json::Value::Object(canonical)) = serde_json::to_value(&next) {
         if next.lang.is_none() {
             disk_map.remove("lang");
+        }
+        disk_map.remove("dismissed_confirms");
+        if next.dismissed_confirms.is_empty() {
+            disk_map.remove("dismissedConfirms");
         }
         for (k, v) in canonical {
             disk_map.insert(k, v);
@@ -1005,6 +1074,11 @@ mod tests {
                 lang: Some("zh-CN".into()),
                 poll_interval_sec: Some(10),
                 bg_poll_interval_sec: Some(60),
+                dismissed_confirms: Some(vec![
+                    "mac_lock".into(),
+                    "mac_guard".into(),
+                    "mac_lock".into(),
+                ]),
             },
         )
         .unwrap();
@@ -1016,6 +1090,7 @@ mod tests {
         assert_eq!(s.lang.as_deref(), Some("zh-CN"));
         assert_eq!(s.poll_interval_sec, 10);
         assert_eq!(s.bg_poll_interval_sec, 60);
+        assert_eq!(s.dismissed_confirms, vec!["mac_lock", "mac_guard"]);
         let fp_before = file_fingerprint(&settings_path(&dir));
         assert!(fp_before.is_some());
 
@@ -1050,6 +1125,18 @@ mod tests {
             },
             SettingsPatch {
                 lang: Some("bogus".into()),
+                ..SettingsPatch::default()
+            },
+            SettingsPatch {
+                dismissed_confirms: Some(vec!["BAD KEY!".into()]),
+                ..SettingsPatch::default()
+            },
+            SettingsPatch {
+                dismissed_confirms: Some(
+                    (0..=MAX_DISMISSED_CONFIRMS)
+                        .map(|i| format!("k{i}"))
+                        .collect(),
+                ),
                 ..SettingsPatch::default()
             },
         ] {

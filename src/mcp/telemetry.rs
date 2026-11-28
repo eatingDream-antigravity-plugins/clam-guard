@@ -3,7 +3,7 @@ use crate::i18n::{detect_lang, parse_lang_tag, Lang};
 use crate::launchagent::is_launchagent_active;
 use crate::platform::display_ffi::{DisplayBackend, LockScreenOutcome};
 use crate::platform::fan::{FanSensorSource, FanTelemetry};
-use crate::platform::macos::{MemorySummary, ProbeBackend};
+use crate::platform::macos::{round1, MemorySummary, ProbeBackend};
 use crate::policy::{
     build_env_vars, compute_policy, compute_profile_jobs, format_lid, format_power,
     format_profile_name, format_thermal, CpuTopology, Policy, ProfileJobs,
@@ -58,6 +58,12 @@ pub struct TelemetrySnapshot {
     pub battery_detail: String,
     pub thermal_state: String,
     pub thermal_pressure: String,
+    #[serde(default, alias = "temperature_c")]
+    pub temperature_c: Option<f64>,
+    #[serde(default, alias = "screen_locked")]
+    pub screen_locked: Option<bool>,
+    #[serde(default, alias = "display_asleep")]
+    pub display_asleep: Option<bool>,
     pub cpu_speed_limit_pct: Option<u32>,
     pub low_power_mode: String,
     pub cpu_topology: CpuTopology,
@@ -113,6 +119,9 @@ pub fn compute_telemetry_hash(s: &TelemetrySnapshot) -> String {
         "batteryDetail": s.battery_detail,
         "thermalState": s.thermal_state,
         "thermalPressure": s.thermal_pressure,
+        "temperatureC": s.temperature_c,
+        "screenLocked": s.screen_locked,
+        "displayAsleep": s.display_asleep,
         "cpuSpeedLimitPct": s.cpu_speed_limit_pct,
         "lowPowerMode": s.low_power_mode,
         "cpuTopology": s.cpu_topology,
@@ -146,8 +155,8 @@ pub fn format_fan(fan: &FanTelemetry, lang: Lang) -> String {
     let readings = match (lang, fan.status.as_str()) {
         (Lang::ZhCn, "fanless") => "无风扇".to_string(),
         (Lang::En, "fanless") => "fanless".to_string(),
-        (Lang::ZhCn, "unavailable") => "读不到风扇".to_string(),
-        (Lang::En, "unavailable") => "can't read fans".to_string(),
+        (Lang::ZhCn, "unavailable") => "风扇传感器不可用".to_string(),
+        (Lang::En, "unavailable") => "fan sensors unavailable".to_string(),
         _ => fan
             .fans
             .iter()
@@ -194,6 +203,28 @@ pub fn format_fan(fan: &FanTelemetry, lang: Lang) -> String {
     }
 }
 
+pub fn format_screen_locked(screen_locked: Option<bool>, lang: Lang) -> &'static str {
+    match (lang, screen_locked) {
+        (Lang::ZhCn, Some(true)) => "已锁屏",
+        (Lang::ZhCn, Some(false)) => "未锁屏",
+        (Lang::ZhCn, None) => "未知",
+        (Lang::En, Some(true)) => "Locked",
+        (Lang::En, Some(false)) => "Unlocked",
+        (Lang::En, None) => "Unknown",
+    }
+}
+
+pub fn format_display_asleep(display_asleep: Option<bool>, lang: Lang) -> &'static str {
+    match (lang, display_asleep) {
+        (Lang::ZhCn, Some(true)) => "已熄屏",
+        (Lang::ZhCn, Some(false)) => "亮屏中",
+        (Lang::ZhCn, None) => "未知",
+        (Lang::En, Some(true)) => "Screen Off",
+        (Lang::En, Some(false)) => "Screen On",
+        (Lang::En, None) => "Unknown",
+    }
+}
+
 pub fn summarize_for_model(s: &TelemetrySnapshot) -> String {
     let lang = parse_lang_tag(&s.locale).unwrap_or(Lang::En);
     let lid_label = format_lid(&s.lid_state, lang);
@@ -201,10 +232,13 @@ pub fn summarize_for_model(s: &TelemetrySnapshot) -> String {
     let therm_label = format_thermal(
         &s.thermal_state,
         &s.thermal_pressure,
+        s.temperature_c,
         s.cpu_speed_limit_pct,
         lang,
     );
     let prof_label = format_profile_name(&s.policy.profile, lang);
+    let lock_label = format_screen_locked(s.screen_locked, lang);
+    let sleep_label = format_display_asleep(s.display_asleep, lang);
 
     match lang {
         Lang::ZhCn => {
@@ -215,27 +249,28 @@ pub fn summarize_for_model(s: &TelemetrySnapshot) -> String {
                     } else {
                         String::new()
                     };
-                    let panel_state = if s.display.internal_offline {
-                        "屏幕已关"
-                    } else if s.display.confirmed_asleep {
-                        "屏幕已熄"
+                    let panel_state = if s.display.internal_offline
+                        || s.display.confirmed_asleep
+                        || s.display_asleep == Some(true)
+                    {
+                        "已熄屏"
                     } else {
-                        "屏幕亮着"
+                        "亮屏中"
                     };
                     format!(
                         "已合盖（{panel_state}{ext}），唤醒后恢复 {}%",
                         s.display.saved_percent.unwrap_or(20)
                     )
-                } else if s.display.confirmed_asleep {
+                } else if s.display.confirmed_asleep || s.display_asleep == Some(true) {
                     format!(
-                        "屏幕已熄，唤醒后恢复 {}%",
+                        "已熄屏，唤醒后恢复 {}%",
                         s.display.saved_percent.or(s.display.percent).unwrap_or(20)
                     )
                 } else {
-                    format!("{}%（亮着）", s.display.percent.unwrap_or(0))
+                    format!("{}%（亮屏中）", s.display.percent.unwrap_or(0))
                 }
             } else {
-                "没有内建屏幕".to_string()
+                format!("无内建显示器（{sleep_label}）")
             };
             let guard_desc = match s.guard_status.as_str() {
                 "protecting" => "保护中",
@@ -246,9 +281,11 @@ pub fn summarize_for_model(s: &TelemetrySnapshot) -> String {
             };
             [
                 format!("Clam Guard（{} · {}）", s.host.hostname, s.host.chip),
-                format!("- 机盖：{lid_label}，电源：{power_label}，温度：{therm_label}"),
                 format!(
-                    "- 当前模式：{prof_label}，最多 {} 个任务",
+                    "- 机盖：{lid_label}（{sleep_label} · {lock_label}），电源：{power_label}，温度：{therm_label}"
+                ),
+                format!(
+                    "- 性能模式：{prof_label}，并发上限 {} 个任务",
                     s.policy.max_jobs
                 ),
                 format!(
@@ -261,7 +298,7 @@ pub fn summarize_for_model(s: &TelemetrySnapshot) -> String {
                     s.host.memory.used_pct
                 ),
                 format!("- 风扇：{}", format_fan(&s.fan, lang)),
-                format!("- 内建屏幕：{disp_desc}（守护：{guard_desc}）"),
+                format!("- 内建屏幕：{disp_desc}（合盖守护：{guard_desc}）"),
             ]
             .join("\n")
         }
@@ -273,40 +310,43 @@ pub fn summarize_for_model(s: &TelemetrySnapshot) -> String {
                     } else {
                         String::new()
                     };
-                    let panel_state = if s.display.internal_offline {
-                        "screen off"
-                    } else if s.display.confirmed_asleep {
-                        "screen asleep"
+                    let panel_state = if s.display.internal_offline
+                        || s.display.confirmed_asleep
+                        || s.display_asleep == Some(true)
+                    {
+                        "Screen Off"
                     } else {
-                        "screen on"
+                        "Screen On"
                     };
                     format!(
-                        "closed ({panel_state}{ext}), wakes at {}%",
+                        "closed ({panel_state}{ext}), restores {}% on wake",
                         s.display.saved_percent.unwrap_or(20)
                     )
-                } else if s.display.confirmed_asleep {
+                } else if s.display.confirmed_asleep || s.display_asleep == Some(true) {
                     format!(
-                        "screen asleep, wakes at {}%",
+                        "Screen Off, restores {}% on wake",
                         s.display.saved_percent.or(s.display.percent).unwrap_or(20)
                     )
                 } else {
-                    format!("{}% (screen on)", s.display.percent.unwrap_or(0))
+                    format!("{}% (Screen On)", s.display.percent.unwrap_or(0))
                 }
             } else {
-                "no built-in screen".to_string()
+                format!("no built-in display ({sleep_label})")
             };
             let guard_desc = match s.guard_status.as_str() {
                 "protecting" => "protecting",
                 "thermal_cap" => "dimmed for heat",
-                "armed" => "on",
+                "armed" => "active",
                 "paused" => "paused",
                 _ => "idle",
             };
             [
                 format!("Clam Guard ({} · {})", s.host.hostname, s.host.chip),
-                format!("- Lid: {lid_label}, Power: {power_label}, Heat: {therm_label}"),
                 format!(
-                    "- Current mode: {prof_label}, up to {} jobs",
+                    "- Lid: {lid_label} ({sleep_label} · {lock_label}), Power: {power_label}, Thermal: {therm_label}"
+                ),
+                format!(
+                    "- Performance Mode: {prof_label}, max {} parallel jobs",
                     s.policy.max_jobs
                 ),
                 format!(
@@ -319,7 +359,7 @@ pub fn summarize_for_model(s: &TelemetrySnapshot) -> String {
                     s.host.memory.used_pct
                 ),
                 format!("- Fans: {}", format_fan(&s.fan, lang)),
-                format!("- Built-in Screen: {disp_desc} (guard: {guard_desc})"),
+                format!("- Built-in Display: {disp_desc} (guard: {guard_desc})"),
             ]
             .join("\n")
         }
@@ -334,9 +374,16 @@ struct CachedEntry {
     snapshot: Arc<TelemetrySnapshot>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ProbeMode {
+    Cached,
+    LiveFast,
+    FullFresh,
+}
+
 struct InFlightSlot {
     gen: u64,
-    fresh: bool,
+    mode: ProbeMode,
     result: Option<Arc<TelemetrySnapshot>>,
     aborted: bool,
 }
@@ -558,6 +605,7 @@ impl<P: ProbeBackend, D: DisplayBackend> TelemetryEngine<P, D> {
     pub fn lock_screen(&self) -> Result<(LockScreenOutcome, u64, u64), String> {
         let t0 = Instant::now();
         let outcome = self.display.lock_screen_now()?;
+        self.invalidate_cache();
         let locked_at_ms = now_epoch_ms() as u64;
         let server_ms = t0.elapsed().as_millis() as u64;
         Ok((outcome, locked_at_ms, server_ms))
@@ -573,7 +621,7 @@ impl<P: ProbeBackend, D: DisplayBackend> TelemetryEngine<P, D> {
     fn run_leader(
         &self,
         req_gen: u64,
-        force: bool,
+        mode: ProbeMode,
         slot: Arc<(Mutex<InFlightSlot>, Condvar)>,
     ) -> Arc<TelemetrySnapshot> {
         let mut cleanup = LeaderCleanup {
@@ -582,7 +630,7 @@ impl<P: ProbeBackend, D: DisplayBackend> TelemetryEngine<P, D> {
             completed: false,
         };
         let (settings_fp, guard_fp) = self.disk_fingerprints();
-        let snapshot = Arc::new(self.probe_snapshot(force));
+        let snapshot = Arc::new(self.probe_snapshot(mode));
         {
             let mut guard = lock_unpoisoned(&self.state);
             // Generation-fenced cache update: never overwrite cache if settings/brightness changed!
@@ -614,10 +662,28 @@ impl<P: ProbeBackend, D: DisplayBackend> TelemetryEngine<P, D> {
     /// Collect live or cached telemetry with strict single-flight coalescing, generation fencing,
     /// and passive disk fingerprint observation for external guard daemons.
     pub fn collect(&self, force: bool) -> CollectedTelemetry {
+        self.collect_with_mode(if force {
+            ProbeMode::FullFresh
+        } else {
+            ProbeMode::Cached
+        })
+    }
+
+    /// Immediate `< 5ms` panel-open refresh that updates in-memory SWR so both `resources/read`
+    /// (`collect_swr` `< 0.2ms`) and `ontoolresult` paint `< 1s`-old live telemetry on Frame 1.
+    pub fn collect_panel_open(&self, explicit_fresh: Option<bool>) -> CollectedTelemetry {
+        match explicit_fresh {
+            Some(true) => self.collect_with_mode(ProbeMode::FullFresh),
+            Some(false) => self.collect_with_mode(ProbeMode::Cached),
+            None => self.collect_with_mode(ProbeMode::LiveFast),
+        }
+    }
+
+    fn collect_with_mode(&self, mode: ProbeMode) -> CollectedTelemetry {
         let t0 = Instant::now();
         let _ = self.reload_settings_if_changed();
         let req_gen = self.settings_gen.load(Ordering::SeqCst);
-        let cur_fps = if !force {
+        let cur_fps = if mode == ProbeMode::Cached {
             Some(self.disk_fingerprints())
         } else {
             None
@@ -654,7 +720,7 @@ impl<P: ProbeBackend, D: DisplayBackend> TelemetryEngine<P, D> {
                     let slot = Arc::new((
                         Mutex::new(InFlightSlot {
                             gen: req_gen,
-                            fresh: force,
+                            mode,
                             result: None,
                             aborted: false,
                         }),
@@ -668,7 +734,7 @@ impl<P: ProbeBackend, D: DisplayBackend> TelemetryEngine<P, D> {
                 let slot = Arc::new((
                     Mutex::new(InFlightSlot {
                         gen: req_gen,
-                        fresh: force,
+                        mode,
                         result: None,
                         aborted: false,
                     }),
@@ -686,10 +752,18 @@ impl<P: ProbeBackend, D: DisplayBackend> TelemetryEngine<P, D> {
             while st.result.is_none() && !st.aborted {
                 st = cvar.wait(st).unwrap_or_else(|e| e.into_inner());
             }
-            if force && !st.fresh {
-                // A regular refresh may have reused per-source caches.
+            let leader_sufficient = matches!(
+                (mode, st.mode),
+                (ProbeMode::Cached, _)
+                    | (
+                        ProbeMode::LiveFast,
+                        ProbeMode::LiveFast | ProbeMode::FullFresh
+                    )
+                    | (ProbeMode::FullFresh, ProbeMode::FullFresh)
+            );
+            if !leader_sufficient {
                 drop(st);
-                return self.collect(true);
+                return self.collect_with_mode(mode);
             }
             if let Some(ref snap) = st.result {
                 return CollectedTelemetry {
@@ -701,7 +775,7 @@ impl<P: ProbeBackend, D: DisplayBackend> TelemetryEngine<P, D> {
             }
             drop(st);
             return CollectedTelemetry {
-                snapshot: Arc::new(self.probe_snapshot(force)),
+                snapshot: Arc::new(self.probe_snapshot(mode)),
                 server_ms: t0.elapsed().as_millis() as u64,
                 from_cache: false,
                 stale: false,
@@ -709,9 +783,9 @@ impl<P: ProbeBackend, D: DisplayBackend> TelemetryEngine<P, D> {
         }
 
         let snapshot = if let Some(slot) = leader_slot {
-            self.run_leader(req_gen, force, slot)
+            self.run_leader(req_gen, mode, slot)
         } else {
-            Arc::new(self.probe_snapshot(force))
+            Arc::new(self.probe_snapshot(mode))
         };
 
         CollectedTelemetry {
@@ -820,7 +894,7 @@ impl<P: ProbeBackend, D: DisplayBackend> TelemetryEngine<P, D> {
         (false, val, collected.snapshot)
     }
 
-    fn probe_snapshot(&self, force: bool) -> TelemetrySnapshot {
+    fn probe_snapshot(&self, mode: ProbeMode) -> TelemetrySnapshot {
         let (settings, settings_error) = self.reload_settings_if_changed();
         let lang = detect_lang(settings.lang.as_deref());
         let guard_opt = load_guard_state_opt(&self.data_dir);
@@ -828,12 +902,21 @@ impl<P: ProbeBackend, D: DisplayBackend> TelemetryEngine<P, D> {
             .clone()
             .unwrap_or_else(|| load_guard_state(&self.data_dir));
         let host_info = self.probe.static_host();
-        let hw = if force {
-            self.probe.probe_hardware_fresh()
-        } else {
-            self.probe.probe_hardware()
+        let hw = match mode {
+            ProbeMode::FullFresh => self.probe.probe_hardware_fresh(),
+            ProbeMode::LiveFast => self.probe.probe_hardware_live_fast(),
+            ProbeMode::Cached => self.probe.probe_hardware(),
         };
+        let fresh_fan = mode != ProbeMode::Cached;
         let display = read_display_info(&self.display, &hw.lid_state, &guard_for_disp);
+        let display_asleep = hw.display_asleep.or({
+            if display.available {
+                Some(display.confirmed_asleep)
+            } else {
+                None
+            }
+        });
+        let temperature_c = hw.temperature_c.filter(|v| v.is_finite()).map(round1);
         let display_guard = guard_opt.as_ref().map(DisplayGuardSummary::from);
 
         let runner_active = self.bg_guard_active.load(Ordering::SeqCst)
@@ -883,6 +966,9 @@ impl<P: ProbeBackend, D: DisplayBackend> TelemetryEngine<P, D> {
             battery_detail: hw.battery_detail,
             thermal_state: hw.thermal_state,
             thermal_pressure: hw.thermal_pressure,
+            temperature_c,
+            screen_locked: hw.screen_locked,
+            display_asleep,
             cpu_speed_limit_pct: hw.cpu_speed_limit_pct,
             low_power_mode: hw.low_power_mode,
             cpu_topology: host_info.cpu_topology,
@@ -892,7 +978,7 @@ impl<P: ProbeBackend, D: DisplayBackend> TelemetryEngine<P, D> {
             profile_jobs,
             env_vars,
             display,
-            fan: self.fan.sample(force),
+            fan: self.fan.sample(fresh_fan),
             display_guard,
             guard_status,
             degraded: hw.degraded,
@@ -951,6 +1037,9 @@ mod tests {
                 battery_detail: "-InternalBattery-0\t85%; discharging".into(),
                 thermal_state: "ok".into(),
                 thermal_pressure: "nominal".into(),
+                temperature_c: Some(41.8),
+                screen_locked: Some(false),
+                display_asleep: Some(closed),
                 cpu_speed_limit_pct: None,
                 low_power_mode: "0".into(),
                 memory: MemorySummary {

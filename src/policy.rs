@@ -247,6 +247,7 @@ pub fn format_profile_name(profile: &str, lang: Lang) -> &'static str {
 pub fn format_thermal(
     thermal_state: &str,
     thermal_pressure: &str,
+    temperature_c: Option<f64>,
     cpu_speed_limit_pct: Option<u32>,
     lang: Lang,
 ) -> String {
@@ -259,30 +260,38 @@ pub fn format_thermal(
         (Lang::ZhCn, _) => {
             if thermal_state == "warn" {
                 "过热降频"
+            } else if thermal_state == "unknown" {
+                "未知"
             } else {
                 "正常"
             }
         }
         (Lang::En, "unknown") => "unknown",
-        (Lang::En, "nominal") => "Normal",
+        (Lang::En, "nominal") => "Nominal",
         (Lang::En, "fair") => "Warm",
-        (Lang::En, "serious") => "Hot, slowing down",
-        (Lang::En, "critical") => "Critical, slowing down",
+        (Lang::En, "serious") => "Throttling",
+        (Lang::En, "critical") => "Critical",
         (Lang::En, _) => {
             if thermal_state == "warn" {
-                "Hot, slowing down"
+                "Throttling"
             } else if thermal_state == "unknown" {
                 "unknown"
             } else {
-                "Normal"
+                "Nominal"
             }
         }
     };
-    match (lang, cpu_speed_limit_pct) {
-        (Lang::ZhCn, Some(pct)) => format!("{p_str} · CPU 限速 {pct}%"),
-        (Lang::En, Some(pct)) => format!("{p_str} · CPU capped at {pct}%"),
-        (_, None) => p_str.to_string(),
+    let mut out = match temperature_c.filter(|t| t.is_finite()) {
+        Some(c) => format!("{p_str} · {c:.1}°C"),
+        None => p_str.to_string(),
+    };
+    if let Some(pct) = cpu_speed_limit_pct {
+        match lang {
+            Lang::ZhCn => out.push_str(&format!(" · CPU 限速 {pct}%")),
+            Lang::En => out.push_str(&format!(" · CPU capped at {pct}%")),
+        }
     }
+    out
 }
 
 pub fn format_profile(policy: &Policy, topo: &CpuTopology, lang: Lang) -> String {
