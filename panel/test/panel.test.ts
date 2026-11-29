@@ -509,8 +509,12 @@ describe("Clam Guard Panel: Adaptive Polling, Brightness Coalescing, Fan Ownersh
     assert.ok(headerMatch[0].includes("Clam Guard"), "panel header must use spaced Title Case wordmark");
     assert.ok(!headerMatch[0].includes('id="lock-btn"'), "Lock Screen must be in Display card footer, not header");
     assert.ok(html.includes('id="sleep-btn"') && html.includes('id="lock-btn"'), "missing #sleep-btn or #lock-btn in Display card footer");
-    assert.equal(I18N.en.b8, "0% Dim");
-    assert.equal(I18N.zh.b8, "背光 0%");
+    assert.equal(I18N.en.g4, "Idle");
+    assert.equal(I18N.zh.g4, "待命");
+    const stylesCss = fs.readFileSync(path.join(__dirname, "../styles.css"), "utf8");
+    assert.equal(stylesCss.includes("font-size:11px"), false, "styles.css must not use font sizes below 12px (S1)");
+    assert.equal(stylesCss.includes("font-size:10px"), false, "styles.css must not use font sizes below 12px (S1)");
+    assert.ok(stylesCss.includes(".kl{text-transform:none;letter-spacing:0;color:var(--t3);font-size:12px"), "styles.css must override .kl to 12px sentence case (S1/S8)");
     assert.ok(html.includes('id="fan-card"') && html.includes('id="bnr"') && html.includes('class="card hero fl"'), "missing hero, banner, or fan card");
     assert.ok(html.includes("diag-tray") && html.includes("bright-track") && html.includes("mode-rail"), "missing progressive disclosure tray and controls");
     assert.ok(
@@ -599,18 +603,17 @@ describe("Clam Guard Panel: Adaptive Polling, Brightness Coalescing, Fan Ownersh
     const appRoot = mkEl("app");
     for (const id of [
       "boot-shell", "shell", "emp", "emp-msg", "emp-btn", "swp",
-      "hd", "hs", "fb", "fb-p", "fb-d", "fb-t", "fb-r",
+      "hd", "fb", "fb-p", "fb-d", "fb-t", "fb-r",
       "auto-chip", "auto-lbl", "lang-grp", "cfg-btn", "refresh-btn",
       "bnr", "bnr-t", "bnr-act", "bnr-x",
       "k0", "h-lid-d", "h-lid", "h-lid-s",
       "k1", "h-scr-d", "h-scr", "h-scr-s",
       "klk", "h-lck-d", "h-lck", "h-lck-s",
       "k2", "h-thm-d", "h-thm", "h-fan-s",
-      "k3", "h-pwr-d", "h-pwr", "hbb", "hbf", "h-pwr-s",
       "k4", "bt", "bv", "b-row", "bright-track", "prs-grp", "bc", "scr-foot", "sleep-btn", "ks", "lock-btn", "k6",
-      "k5", "h-grd", "gs", "guard-btn", "las-btn", "las-lbl", "tc-lbl", "tc-grp", "int-lbl", "int-btn",
-      "k7", "mb", "m-sum", "mode-rail", "ac-row", "ac-lbl", "ac-grp", "k8", "ar", "jd", "sv", "ji",
-      "fan-card", "k9", "frpm", "fth", "frow2", "ka", "fctrl", "fown", "fcap",
+      "k5", "h-grd", "gs", "ga-lbl", "guard-btn", "las-btn", "las-lbl", "tc-lbl", "tc-grp",
+      "k7", "mb", "m-sum", "mode-rail", "ac-row", "ac-lbl", "ac-grp", "k8", "ar", "ar-lbl", "jd", "sv", "ji",
+      "fan-card", "k9", "fan-kpis", "fan-c1", "fk1", "fk1v", "fan-c2", "fk2", "fk2v", "fcap",
       "diag-tray", "kb", "tp", "kc", "dmu", "dmt", "dmf", "dc",
       "kd", "dld", "dsp", "ds", "dlm", "de", "dh", "dhi", "ht", "ft",
       "cfm-ov", "cfm-t", "cfm-b", "cfm-chk", "cfm-rem", "cfm-no", "cfm-ok",
@@ -852,21 +855,23 @@ describe("Clam Guard Panel: Adaptive Polling, Brightness Coalescing, Fan Ownersh
     assert.equal(byId.get("h-scr")!.textContent, "Screen On");
     assert.equal(byId.get("h-scr-s")!.textContent, "");
     assert.equal(byId.get("h-lck")!.textContent, "Unlocked");
-    assert.equal(byId.get("h-thm")!.textContent, "Nominal · 41.8°C");
-    assert.equal(byId.get("h-fan-s")!.textContent, "L 2,140 · R 2,210 RPM");
-    assert.equal(byId.get("h-pwr")!.textContent, "AC Power 95%");
+    assert.equal(byId.get("h-thm")!.textContent, "41.8°C");
+    assert.equal(byId.get("h-fan-s")!.textContent, "Nominal");
+    assert.equal(byId.get("dlm")!.textContent, "AC Power 95% · Low Power: Off");
     assert.equal(byId.get("ac-row")!.hidden, false, "When lid closes row must show under Auto mode");
-    assert.equal(byId.get("guard-btn")!.textContent, "Disable Guard");
+    assert.equal(byId.get("guard-btn")!.getAttribute("aria-checked"), "true");
     assert.equal(byId.get("bt")!.hidden, true, "brightness status pill stays clean when awake");
     assert.equal(byId.get("bv")!.className.includes("b-muted"), false);
     assert.equal(byId.get("b-row")!.className.includes("b-muted"), false);
     assert.equal(byId.get("prs-grp")!.className.includes("b-muted"), false);
-    assert.equal(byId.get("frpm")!.textContent, "L 2,140 · R 2,210 RPM");
-    assert.equal(byId.get("fctrl")!.textContent, "macOS (auto)");
-    assert.equal(byId.get("fown")!.textContent, "Read-only");
-    assert.equal(byId.get("fown")!.getAttribute("data-k"), "in");
+    assert.equal(byId.get("fk1")!.textContent, "Left");
+    assert.equal(byId.get("fk1v")!.textContent, "2,140 RPM");
+    assert.equal(byId.get("fk2")!.textContent, "Right");
+    assert.equal(byId.get("fk2v")!.textContent, "2,210 RPM");
+    assert.equal(byId.get("fan-c2")!.hidden, false);
+    assert.ok(byId.get("fcap")!.textContent.includes("Managed by macOS"));
     assert.equal(byId.get("auto-chip")!.getAttribute("data-ps"), "false");
-    const writesAfterBoot = byId.get("hs")!._textWrites;
+    const writesAfterBoot = byId.get("h-lid")!._textWrites;
 
     // 1. Background poll unchanged:true -> 0 DOM churn
     docHidden = true;
@@ -877,7 +882,7 @@ describe("Clam Guard Panel: Adaptive Polling, Brightness Coalescing, Fan Ownersh
     bgTimer1.fn();
     await new Promise((r) => setImmediate(r));
     await new Promise((r) => setImmediate(r));
-    assert.equal(byId.get("hs")!._textWrites, writesAfterBoot, "unchanged poll must cause 0 DOM churn");
+    assert.equal(byId.get("h-lid")!._textWrites, writesAfterBoot, "unchanged poll must cause 0 DOM churn");
 
     // 2. Changed poll with Macs Fan Control yield + paused guard updates hero, fan card, and real data-ps!
     nextPollPayload = {
@@ -913,15 +918,14 @@ describe("Clam Guard Panel: Adaptive Polling, Brightness Coalescing, Fan Ownersh
     await new Promise((r) => setImmediate(r));
     assert.equal(byId.get("h-lid")!.textContent, "Closed");
     assert.equal(byId.get("h-grd")!.textContent, "Disabled");
-    assert.equal(byId.get("guard-btn")!.textContent, "Enable Guard");
+    assert.equal(byId.get("guard-btn")!.getAttribute("aria-checked"), "false");
     assert.equal(byId.get("auto-chip")!.getAttribute("data-ps"), "true", "data-ps must reflect real guard-paused state");
     assert.equal(byId.get("guard-btn")!.getAttribute("data-ps"), "true");
-    assert.equal(byId.get("frpm")!.textContent, "L 3,200 · R 3,350 RPM");
-    assert.equal(byId.get("fctrl")!.textContent, "Macs Fan Control");
-    assert.equal(byId.get("fown")!.textContent, "External");
-    assert.equal(byId.get("fown")!.getAttribute("data-k"), "wn");
+    assert.equal(byId.get("fk1v")!.textContent, "3,200 RPM");
+    assert.equal(byId.get("fk2v")!.textContent, "3,350 RPM");
+    assert.ok(byId.get("fcap")!.textContent.includes("Macs Fan Control"));
 
-    // 3. Fanless state hides controller row and shows passive cooling
+    // 3. Fanless state hides second fan KPI and shows passive cooling
     nextPollPayload = {
       ...boot,
       fan: {
@@ -945,8 +949,8 @@ describe("Clam Guard Panel: Adaptive Polling, Brightness Coalescing, Fan Ownersh
     bgTimerFanless.fn();
     await new Promise((r) => setImmediate(r));
     await new Promise((r) => setImmediate(r));
-    assert.equal(byId.get("frpm")!.textContent, "Passive cooling");
-    assert.equal(byId.get("frow2")!.hidden, true);
+    assert.equal(byId.get("fk1v")!.textContent, "Passive cooling");
+    assert.equal(byId.get("fan-c2")!.hidden, true);
 
     // 4. 3 consecutive background poll failures show disconnected wn banner; recovery shows ✓ Reconnected
     failNextRefresh = true;
@@ -1324,11 +1328,11 @@ describe("Clam Guard Panel: Adaptive Polling, Brightness Coalescing, Fan Ownersh
       };
       const appRoot = mkEl("app");
       for (const id of [
-        "boot-shell", "shell", "emp", "emp-msg", "emp-btn", "swp", "hd", "hs", "fb", "fb-p", "fb-d", "fb-t", "fb-r",
+        "boot-shell", "shell", "emp", "emp-msg", "emp-btn", "swp", "hd", "fb", "fb-p", "fb-d", "fb-t", "fb-r",
         "auto-chip", "auto-lbl", "lang-grp", "refresh-btn", "bnr", "bnr-t", "bnr-act", "bnr-x",
-        "k0", "h-lid-d", "h-lid", "h-lid-s", "k1", "h-pwr-d", "h-pwr", "hbb", "hbf", "k2", "h-thm-d", "h-thm", "k3", "h-grd-d", "h-grd",
-        "k4", "bt", "bv", "bright-track", "prs-grp", "bc", "k5", "gs", "guard-btn", "lock-btn", "k6",
-        "k7", "mb", "mode-rail", "k8", "ar", "jd", "sv", "ji", "fan-card", "k9", "frpm", "fth", "frow2", "ka", "fctrl", "fown", "fcap",
+        "k0", "h-lid-d", "h-lid", "h-lid-s", "k1", "h-scr-d", "h-scr", "k2", "h-thm-d", "h-thm", "h-fan-s", "k5", "h-grd",
+        "k4", "bt", "bv", "bright-track", "prs-grp", "bc", "gs", "ga-lbl", "guard-btn", "las-btn", "las-lbl", "lock-btn", "k6",
+        "k7", "mb", "mode-rail", "k8", "ar", "ar-lbl", "jd", "sv", "ji", "fan-card", "k9", "fan-kpis", "fan-c1", "fk1", "fk1v", "fan-c2", "fk2", "fk2v", "fcap",
         "diag-tray", "kb", "tp", "kc", "dmu", "dmt", "dmf", "dc", "kd", "dld", "dsp", "ds", "dlm", "ke", "ac-grp", "de", "dh", "dhi", "ht", "ft",
       ]) {
         mkEl(id);
@@ -2004,11 +2008,11 @@ describe("Clam Guard Panel: Adaptive Polling, Brightness Coalescing, Fan Ownersh
       };
       const appRoot = mkEl("app");
       for (const id of [
-        "boot-shell", "shell", "emp", "emp-msg", "emp-btn", "swp", "hd", "hs", "fb", "fb-p", "fb-d", "fb-t", "fb-r",
+        "boot-shell", "shell", "emp", "emp-msg", "emp-btn", "swp", "hd", "fb", "fb-p", "fb-d", "fb-t", "fb-r",
         "auto-chip", "auto-lbl", "lang-grp", "refresh-btn", "bnr", "bnr-t", "bnr-act", "bnr-x",
-        "k0", "h-lid-d", "h-lid", "h-lid-s", "k1", "h-pwr-d", "h-pwr", "hbb", "hbf", "k2", "h-thm-d", "h-thm", "k3", "h-grd-d", "h-grd",
-        "k4", "bt", "bv", "bright-track", "prs-grp", "bc", "k5", "gs", "guard-btn", "lock-btn", "k6",
-        "k7", "mb", "mode-rail", "k8", "ar", "jd", "sv", "ji", "fan-card", "k9", "frpm", "fth", "frow2", "ka", "fctrl", "fown", "fcap",
+        "k0", "h-lid-d", "h-lid", "h-lid-s", "k1", "h-scr-d", "h-scr", "k2", "h-thm-d", "h-thm", "h-fan-s", "k5", "h-grd",
+        "k4", "bt", "bv", "bright-track", "prs-grp", "bc", "gs", "ga-lbl", "guard-btn", "las-btn", "las-lbl", "lock-btn", "k6",
+        "k7", "mb", "mode-rail", "k8", "ar", "ar-lbl", "jd", "sv", "ji", "fan-card", "k9", "fan-kpis", "fan-c1", "fk1", "fk1v", "fan-c2", "fk2", "fk2v", "fcap",
         "diag-tray", "kb", "tp", "kc", "dmu", "dmt", "dmf", "dc", "kd", "dld", "dsp", "ds", "dlm", "ke", "ac-grp", "de", "dh", "dhi", "ht", "ft",
       ]) {
         mkEl(id);
