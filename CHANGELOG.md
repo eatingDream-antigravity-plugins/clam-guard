@@ -2,6 +2,13 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.6.2](https://github.com/eatingDream-antigravity-plugins/clam-guard/compare/v1.6.1...v1.6.2) (2026-11-29)
+
+
+### Bug Fixes
+
+* **display:** resolve false Screen On on XDR sleep and separate 4 independent UI states ([#41](https://github.com/eatingDream-antigravity-plugins/clam-guard/issues/41)) ([bd85456](https://github.com/eatingDream-antigravity-plugins/clam-guard/commit/bd8545632e8345d555c954b7704871f68fc99dc4))
+
 ## [1.6.1](https://github.com/eatingDream-antigravity-plugins/clam-guard/compare/v1.6.0...v1.6.1) (2026-11-28)
 
 
