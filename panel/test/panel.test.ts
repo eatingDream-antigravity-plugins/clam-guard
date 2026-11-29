@@ -849,6 +849,7 @@ describe("Clam Guard Panel: Adaptive Polling, Brightness Coalescing, Fan Ownersh
     assert.equal(byId.get("h-lid")!.textContent, "Open");
     assert.equal(byId.get("h-lid-s")!.textContent, "Stay-awake on");
     assert.equal(byId.get("h-scr")!.textContent, "Screen On · Unlocked");
+    assert.equal(byId.get("h-scr-s")!.textContent, "Brightness 60%");
     assert.equal(byId.get("h-thm")!.textContent, "Nominal · 41.8°C");
     assert.equal(byId.get("h-fan-s")!.textContent, "L 2,140 · R 2,210 RPM");
     assert.equal(byId.get("h-pwr")!.textContent, "AC Power 95%");
@@ -1078,6 +1079,8 @@ describe("Clam Guard Panel: Adaptive Polling, Brightness Coalescing, Fan Ownersh
     assert.ok(rpcCalls.some((c) => c.name === "clamshell_sleep_display"), "must call clamshell_sleep_display");
     assert.ok(!rpcCalls.some((c) => c.name === "clamshell_set_brightness"), "sleep button must NEVER call clamshell_set_brightness");
     assert.equal(byId.get("bv")!.textContent, "60%", "saved brightness display must remain 60%");
+    assert.equal(byId.get("h-scr-s")!.textContent, "Restores 60% on wake");
+    assert.equal(byId.get("bc")!.textContent, "Screen Off · restores 60% on wake");
     assert.equal(byId.get("sleep-btn")!.disabled, true, "sleep button must disable when displayAsleep === true");
     assert.equal(byId.get("ks")!.textContent, "Screen Off");
 
@@ -1577,6 +1580,20 @@ describe("Clam Guard Panel: Adaptive Polling, Brightness Coalescing, Fan Ownersh
       describeSessionDisplay({ displayAsleep: true, screenLocked: true }, "zh-CN").combined,
       "已熄屏 · 已锁屏"
     );
+    const xdrOffZh = describeSessionDisplay(
+      { lidState: "open", displayAsleep: false, display: { available: true, confirmedAsleep: true, percent: 100, savedPercent: 100 }, screenLocked: false },
+      "zh-CN"
+    );
+    assert.equal(xdrOffZh.asleep, true);
+    assert.equal(xdrOffZh.zeroBacklight, false);
+    assert.equal(xdrOffZh.combined, "已熄屏 · 未锁屏");
+    const xdrOffEn = describeSessionDisplay(
+      { lidState: "open", displayAsleep: false, display: { available: true, asleep: true, percent: 0, savedPercent: 100 }, screenLocked: false },
+      "en"
+    );
+    assert.equal(xdrOffEn.asleep, true);
+    assert.equal(xdrOffEn.zeroBacklight, false);
+    assert.equal(xdrOffEn.combined, "Screen Off · Unlocked");
     assert.equal(
       describeSessionDisplay({ lidState: "open", displayAsleep: false, display: { available: true, percent: 0 }, screenLocked: false }, "zh-CN").combined,
       "亮屏 · 背光 0% · 未锁屏"

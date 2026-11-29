@@ -28,7 +28,7 @@ const boot: PanelSnapshot | null =
 const PR = [0, 20, 50, 80, 100] as const, MD = ["auto", "normal", "utility", "eco", "strict"] as const, AC_VALS = ["utility", "eco"] as const, TC_VALS = [0, 30, 50, 70] as const;
 const LKEY = "mac-clamshell-lang", SKEY = "mac-clamshell-snap", DKEY = "mac-clamshell-dismissed";
 const AC = "aria-checked", AD = "aria-disabled", AP = "aria-pressed", AR = "ArrowRight", AL = "ArrowLeft";
-const K_BT = "bright-track", K_TC = "textContent", K_SA = "setAttribute", K_GA = "getAttribute", K_DIS = "disabled", K_PD = "preventDefault", K_CE = "createElement", K_AP = "appendChild", K_ON = "addEventListener", K_HID = "hidden", K_STY = "style", K_SETT = "settings", K_DISP = "display", K_POL = "policy", K_LAS = "lockAutoSleep", K_GE = "guardEnabled", K_PIS = "pollIntervalSec", K_BPIS = "bgPollIntervalSec", K_GS = "guardStatus", K_CT = "cpuTopology", K_DC = "dismissedConfirms", K_TS = "timestamp", K_UCH = "unchanged", K_LID = "lidState", K_ASL = "asleep";
+const K_BT = "bright-track", K_TC = "textContent", K_SA = "setAttribute", K_GA = "getAttribute", K_DIS = "disabled", K_PD = "preventDefault", K_CE = "createElement", K_AP = "appendChild", K_ON = "addEventListener", K_HID = "hidden", K_STY = "style", K_SETT = "settings", K_DISP = "display", K_POL = "policy", K_LAS = "lockAutoSleep", K_GE = "guardEnabled", K_PIS = "pollIntervalSec", K_BPIS = "bgPollIntervalSec", K_GS = "guardStatus", K_CT = "cpuTopology", K_DC = "dismissedConfirms", K_TS = "timestamp", K_UCH = "unchanged", K_LID = "lidState", K_ASL = "asleep", K_DA = "displayAsleep";
 
 const CFG: readonly CfgEntry[] = [
   ["c0", "th", ["system", "light", "dark"], "theme"],
@@ -159,7 +159,7 @@ const grH = (d: PanelSnapshot | null | undefined): readonly [string, BadgeKind, 
 
 const effB = (d: PanelSnapshot | null | undefined): number | null => {
   const ds = d?.[K_DISP];
-  return optB !== null ? optB : !ds ? null : d[K_LID] === "closed" || ds[K_ASL] ? ds.savedPercent ?? ds.percent ?? 20 : ds.percent ?? ds.savedPercent ?? null;
+  return optB !== null ? optB : !ds ? null : d[K_LID] === "closed" || describeSessionDisplay(d)[K_ASL] ? ds.savedPercent ?? ds.percent ?? 20 : ds.percent ?? ds.savedPercent ?? null;
 };
 
 const paintCfm = (s = activeConfirm): void => {
@@ -484,14 +484,14 @@ function patchAll(d: PanelSnapshot | null): void {
   for (const [id, k, x] of [["h-lid", lid === "open" ? "ok" : cl ? "ac" : "t3", lidS(lid)], ["h-scr", scrK, sd.combined || I.r2], ["h-thm", thK, thL], ["h-pwr", bk, pwrS(pwr, bp0)]] as const) {
     sda($(id + "-d"), "k", k); tx(id, x);
   }
+  const asl = sd[K_ASL] === true, keep = cl || asl, zb = !cl && sd[K_ASL] === false && dispOk && (optB !== null ? optB === 0 : sd.zeroBacklight);
   vtx("h-lid-s", sleepCfg);
-  vtx("h-scr-s", dispOk ? tr(cl ? "s3" : "s4", { n: cl ? rest : bV }) : "");
+  vtx("h-scr-s", dispOk ? tr(keep ? "s3" : "s4", { n: keep ? rest : bV }) : "");
   vtx("h-fan-s", d.fan?.status === "fanless" ? I.f5 : fi.rpmText);
   vtx("h-pwr-s", lpmStr);
   vis("hbb", bp0 != null);
   const hbf = $("hbf"); if (hbf) { sda(hbf, "k", bk); hbf[K_STY].width = `${bp}%`; }
 
-  const asl = sd[K_ASL] ?? !!(disp.confirmedAsleep ?? disp[K_ASL]), zb = !cl && !asl && sd[K_ASL] === false && dispOk && (optB !== null ? optB === 0 : sd.zeroBacklight);
   const rst = tr("d4", { n: rest });
   setBg("bt", cl ? I.d0 : asl ? I.r3 : zb ? I.rb : sd[K_ASL] === false && dispOk ? I.r8 : "", cl ? "ac" : asl ? "in" : zb ? "wn" : "ok");
   patchBright(bV, canT && dispOk, dispOk);
@@ -613,9 +613,9 @@ const runAct = async (lk: 0 | 1): Promise<void> => {
   patchChrome();
   try {
     const r = (await rpc(lk ? "clamshell_lock_screen" : "clamshell_sleep_display", {})) as PanelSnapshot & { verified?: boolean };
-    const ok = lk ? r?.verified !== false : r?.displayAsleep === true;
+    const ok = lk ? r?.verified !== false : r?.[K_DA] === true;
     if (cur && ok) {
-      cur = lk ? { ...cur, screenLocked: true } : { ...cur, displayAsleep: true, [K_DISP]: cur[K_DISP] ? { ...cur[K_DISP], [K_ASL]: true, confirmedAsleep: true } : cur[K_DISP] };
+      cur = lk ? { ...cur, screenLocked: true } : { ...cur, [K_DA]: true, [K_DISP]: cur[K_DISP] ? { ...cur[K_DISP], [K_ASL]: true, confirmedAsleep: true } : cur[K_DISP] };
       patchAll(cur);
     }
     setOk(lk ? (ok ? "s6" : "s5") : ok ? "s7" : "s8"); void refreshNow(true);

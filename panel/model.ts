@@ -135,7 +135,7 @@ export function formatThermalDisplay(d: PanelSnapshot | null | undefined, l = "e
 }
 
 export function describeSessionDisplay(d: PanelSnapshot | null | undefined, l = "en"): { displayText: string; lockText: string; combined: string; asleep: boolean | null; zeroBacklight: boolean; locked: boolean | null } {
-  const ds = d?.display, rs = d?.displayAsleep ?? d?.display_asleep ?? (ds?.available ? ds.confirmedAsleep ?? ds.asleep : null) ?? null;
+  const ds = d?.display, ca = ds?.confirmedAsleep, da = ds?.asleep, rs = ca === true || da === true ? true : d?.displayAsleep ?? d?.display_asleep ?? (ds?.available ? ca ?? da : null) ?? null;
   const rl = d?.screenLocked ?? d?.screen_locked ?? null, asleep = typeof rs === "boolean" ? rs : null, locked = typeof rl === "boolean" ? rl : null;
   const zeroBacklight = asleep === false && d?.lidState !== "closed" && ds?.percent === 0;
   const displayText = asleep === null ? "" : t(l, asleep ? "r3" : zeroBacklight ? "rb" : "r8"), lockText = locked === null ? "" : t(l, locked ? "r9" : "ra");
