@@ -2,6 +2,13 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.6.3](https://github.com/eatingDream-antigravity-plugins/clam-guard/compare/v1.6.2...v1.6.3) (2026-11-29)
+
+
+### Bug Fixes
+
+* **panel:** align 24/7 guard card controls, responsive widths, and panel-kit v0.4.4 ([#43](https://github.com/eatingDream-antigravity-plugins/clam-guard/issues/43)) ([adf3476](https://github.com/eatingDream-antigravity-plugins/clam-guard/commit/adf34761152536f042f0cf93b4add7c5a231aff6))
+
 ## [1.6.2](https://github.com/eatingDream-antigravity-plugins/clam-guard/compare/v1.6.1...v1.6.2) (2026-11-29)
 
 
