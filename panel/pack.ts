@@ -5,7 +5,7 @@ import { execFileSync } from "node:child_process";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import type * as Esbuild from "esbuild";
-import { assertPanelInvariants } from "./kit/guard.ts";
+import { assertPanelInvariants, HARD_MAX_BYTES, WARN_BYTES } from "./kit/guard.ts";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -19,8 +19,8 @@ const distDir = path.join(__dirname, "dist");
 const outHtml = path.join(distDir, "panel.html");
 const BOOT_TOKEN = "/*__MAC_CLAMSHELL_BOOT__*/";
 const MODULES = ["kit/bridge.ts", "polling.ts", "brightness.ts", "model.ts"];
-const SIZE_FAIL_BYTES = 65_536;
-const SIZE_WARN_BYTES = 57_344;
+const SIZE_FAIL_BYTES = HARD_MAX_BYTES;
+const SIZE_WARN_BYTES = WARN_BYTES;
 
 function tryLoadEsbuild(): typeof Esbuild | null {
   if (process.env.MAC_CLAMSHELL_BUNDLER === "bun") return null;

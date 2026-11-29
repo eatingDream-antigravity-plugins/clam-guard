@@ -28,7 +28,7 @@ import {
 } from "../brightness.ts";
 import { App, applyHostStyleVariables, parseColorLum } from "../kit/bridge.ts";
 import type { BridgeMessageEvent, BridgeTargetWindow, BridgeWindow } from "../kit/bridge.ts";
-import { assertI18nParity, assertEnNoCjk, assertPanelInvariants } from "../kit/guard.ts";
+import { assertI18nParity, assertEnNoCjk, assertPanelInvariants, HARD_MAX_BYTES, WARN_BYTES } from "../kit/guard.ts";
 import {
   I18N,
   computeOptimisticState,
@@ -454,12 +454,12 @@ describe("Clam Guard Panel: Adaptive Polling, Brightness Coalescing, Fan Ownersh
   it("built dist/panel.html satisfies all Lucid Indigo & Panel Kit hard invariants", () => {
     const html = fs.readFileSync(path.join(PANEL_DIR, "dist", "panel.html"), "utf8");
     const report = assertPanelInvariants(html, {
-      maxBytes: 65_536,
-      hardMaxBytes: 65_536,
-      warnBytes: 57_344,
+      maxBytes: HARD_MAX_BYTES,
+      hardMaxBytes: HARD_MAX_BYTES,
+      warnBytes: WARN_BYTES,
       bootPlaceholder: "/*__MAC_CLAMSHELL_BOOT__*/",
     });
-    assert.ok(report.bytes < 65_536, `hard size gate failed: ${report.bytes} B >= 65536 B`);
+    assert.ok(report.bytes <= HARD_MAX_BYTES, `hard size gate failed: ${report.bytes} B > ${HARD_MAX_BYTES} B`);
     assertI18nParity(I18N.en, I18N.zh);
     assertEnNoCjk(I18N.en);
 
