@@ -40,6 +40,7 @@ summary,.tp>div,.tc{padding:8px 10px}summary{list-style:none;cursor:pointer}summ
 .ss{gap:2px}.ss button{padding:0 6px}.co{padding:6px 0 0}.tb .co{padding:6px 10px}.ep{align-items:center;padding:24px 16px;gap:8px;margin:12px auto}
 .ov{position:fixed;inset:0;z-index:20;background:var(--bd);padding:16px}.cfm{max-width:340px}.ck{cursor:pointer}.ck input{accent-color:var(--ac);margin:0}.cfma{justify-content:flex-end}
 .m,.m2{line-height:1.25}.m{color:var(--t3)}.ns{user-select:none}
+.b-muted{opacity:.48;color:var(--t3)}.b-muted .pf{background:var(--t3)}.b-muted .ph{border-color:var(--t3)}.b-muted [aria-checked=true]{background:var(--s2);color:var(--t3);border:1px solid var(--ln)}
 @media(max-width:539px){.hg>div:nth-child(2n){border-left:var(--b2)}.hg>div:nth-child(n+3){border-top:var(--b2);padding-top:6px}}
 @media(min-width:520px){.act2{display:flex}.act2>.b{flex:1}}
 @media(min-width:540px){.hg{grid-template-columns:repeat(4,var(--g));gap:0}.hg>div+div{border-left:var(--b2)}.tp{grid-template-columns:repeat(2,var(--g))}}
