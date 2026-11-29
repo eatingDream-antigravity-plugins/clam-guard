@@ -2257,4 +2257,12 @@ describe("Clam Guard Panel: Adaptive Polling, Brightness Coalescing, Fan Ownersh
     assert.equal(freshRun.byId.get("h-lid")!.textContent, "Open", "stale out-of-order poll reply must be dropped");
     assert.equal(freshRun.byId.get("mb")!.textContent, "Manual");
   });
+
+  it("stretches .gd 2-column grid cards to identical row height without align-items:start", () => {
+    const stylesCss = fs.readFileSync(path.join(__dirname, "../styles.css"), "utf8");
+    const gridRule = stylesCss.match(/@media\(min-width:580px\)\{[^}]*\.gd\{[^}]*\}/)?.[0] || "";
+    assert.ok(gridRule.includes("grid-template-columns:repeat(2,var(--g))"));
+    assert.equal(gridRule.includes("align-items:start"), false, ".gd must not set align-items:start");
+    assert.ok(stylesCss.includes(".gd>.card{height:100%;display:flex;flex-direction:column;justify-content:space-between}"));
+  });
 });
