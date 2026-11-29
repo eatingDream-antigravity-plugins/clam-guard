@@ -16,7 +16,7 @@ pub const MAX_DISMISSED_KEY_LEN: usize = 48;
 pub const MAX_SETTINGS_FILE_BYTES: usize = 64 * 1024;
 pub const MAX_STATE_FILE_BYTES: usize = 16 * 1024;
 pub const MAX_PLIST_FILE_BYTES: usize = 64 * 1024;
-pub const MAX_PANEL_HTML_BYTES: usize = 256 * 1024;
+pub const MAX_PANEL_HTML_BYTES: usize = 10 * 1024 * 1024;
 
 pub fn default_data_dir() -> PathBuf {
     if let Ok(v) = std::env::var("MAC_CLAMSHELL_DATA_DIR") {

@@ -765,7 +765,8 @@ mod native {
         screen_locked_key: *const libc::c_void,
         on_console_key: *const libc::c_void,
         login_done_key: *const libc::c_void,
-        normal_mode_key: *const libc::c_void,
+        external_key: *const libc::c_void,
+        iomfb_brightness_key: *const libc::c_void,
         io_pm_key: *const libc::c_void,
         dev_power_key: *const libc::c_void,
         cur_power_key: *const libc::c_void,
@@ -910,7 +911,8 @@ mod native {
             let screen_locked_key = mk_str("CGSSessionScreenIsLocked")?;
             let on_console_key = mk_str("kCGSSessionOnConsoleKey")?;
             let login_done_key = mk_str("kCGSessionLoginDoneKey")?;
-            let normal_mode_key = mk_str("NormalModeActive")?;
+            let external_key = mk_str("external")?;
+            let iomfb_brightness_key = mk_str("IOMFBBrightnessLevel")?;
             let io_pm_key = mk_str("IOPowerManagement")?;
             let dev_power_key = mk_str("DevicePowerState")?;
             let cur_power_key = mk_str("CurrentPowerState")?;
@@ -1079,7 +1081,8 @@ mod native {
                 screen_locked_key,
                 on_console_key,
                 login_done_key,
-                normal_mode_key,
+                external_key,
+                iomfb_brightness_key,
                 io_pm_key,
                 dev_power_key,
                 cur_power_key,
@@ -1312,8 +1315,9 @@ mod native {
         }
     }
 
-    /// Native `< 0.1ms` display power state read via IOKit:
-    /// - Apple Silicon: iterates all `AppleCLCD2` display pipes (`NormalModeActive` boolean; `Some(false)` if any pipe is active, `Some(true)` if all pipes inactive).
+    /// Native `< 0.1ms` headless/non-WindowServer display power fallback via IOKit:
+    /// - Apple Silicon: iterates internal `AppleCLCD2` display pipes (skipping `"external" == true`)
+    ///   and reads `"IOMFBBrightnessLevel"` (`> 0` -> `Some(false)`, all `== 0` -> `Some(true)`).
     /// - Intel fallback: `IODisplayWrangler` `IOPowerManagement.DevicePowerState < 4`.
     pub fn display_asleep_iokit() -> Option<bool> {
         let api = iokit_api()?;
@@ -1323,33 +1327,46 @@ mod native {
                 let mut iter: u32 = 0;
                 let rc = (api.get_matching_services)(0, clcd_match, &mut iter);
                 if rc == 0 && iter != 0 {
-                    let mut saw_bool = false;
+                    let mut saw_internal = false;
                     let mut any_active = false;
                     loop {
                         let entry = (api.iterator_next)(iter);
                         if entry == 0 {
                             break;
                         }
-                        let prop = (api.create_cf_property)(
-                            entry,
-                            api.normal_mode_key,
-                            std::ptr::null(),
-                            0,
-                        );
-                        let _ = (api.object_release)(entry);
-                        if !prop.is_null() {
-                            if let Some(active) = api.cf_bool(prop) {
-                                saw_bool = true;
-                                if active {
+                        let ext_prop =
+                            (api.create_cf_property)(entry, api.external_key, std::ptr::null(), 0);
+                        let is_external = api.cf_bool(ext_prop) == Some(true);
+                        if !ext_prop.is_null() {
+                            (api.cf_release)(ext_prop);
+                        }
+                        if !is_external {
+                            let bright_prop = (api.create_cf_property)(
+                                entry,
+                                api.iomfb_brightness_key,
+                                std::ptr::null(),
+                                0,
+                            );
+                            if let Some(level) = api.cf_i64(bright_prop) {
+                                if level > 0 {
+                                    saw_internal = true;
                                     any_active = true;
+                                } else if level == 0 {
+                                    saw_internal = true;
                                 }
                             }
-                            (api.cf_release)(prop);
+                            if !bright_prop.is_null() {
+                                (api.cf_release)(bright_prop);
+                            }
                         }
+                        let _ = (api.object_release)(entry);
                     }
                     let _ = (api.object_release)(iter);
-                    if saw_bool {
-                        return Some(!any_active);
+                    if any_active {
+                        return Some(false);
+                    }
+                    if saw_internal {
+                        return Some(true);
                     }
                 }
             }
@@ -1822,6 +1839,25 @@ fn probe_display_asleep() -> Option<bool> {
         }
         if mock_host_enabled() {
             return Some(false);
+        }
+    }
+    #[cfg(all(target_os = "macos", not(test)))]
+    {
+        use super::display_ffi::{DisplayBackend, MacOsDisplayBackend};
+        let disp = MacOsDisplayBackend;
+        let (builtins, externals) = disp.get_displays();
+        if !builtins.is_empty() || !externals.is_empty() {
+            let mut all_known = true;
+            for &id in builtins.iter().chain(&externals) {
+                match disp.is_asleep(id) {
+                    Some(true) => {}
+                    Some(false) => return Some(false),
+                    None => all_known = false,
+                }
+            }
+            if all_known {
+                return Some(true);
+            }
         }
     }
     #[cfg(target_os = "macos")]

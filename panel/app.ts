@@ -28,7 +28,7 @@ const boot: PanelSnapshot | null =
 const PR = [0, 20, 50, 80, 100] as const, MD = ["auto", "normal", "utility", "eco", "strict"] as const, AC_VALS = ["utility", "eco"] as const, TC_VALS = [0, 30, 50, 70] as const;
 const LKEY = "mac-clamshell-lang", SKEY = "mac-clamshell-snap", DKEY = "mac-clamshell-dismissed";
 const AC = "aria-checked", AD = "aria-disabled", AP = "aria-pressed", AR = "ArrowRight", AL = "ArrowLeft";
-const K_BT = "bright-track", K_TC = "textContent", K_SA = "setAttribute", K_GA = "getAttribute", K_DIS = "disabled", K_PD = "preventDefault", K_CE = "createElement", K_AP = "appendChild", K_ON = "addEventListener", K_HID = "hidden", K_STY = "style", K_SETT = "settings", K_DISP = "display", K_POL = "policy", K_LAS = "lockAutoSleep", K_GE = "guardEnabled", K_PIS = "pollIntervalSec", K_BPIS = "bgPollIntervalSec", K_GS = "guardStatus", K_CT = "cpuTopology", K_DC = "dismissedConfirms", K_TS = "timestamp", K_UCH = "unchanged", K_LID = "lidState", K_ASL = "asleep";
+const K_BT = "bright-track", K_TC = "textContent", K_SA = "setAttribute", K_GA = "getAttribute", K_DIS = "disabled", K_PD = "preventDefault", K_CE = "createElement", K_AP = "appendChild", K_ON = "addEventListener", K_HID = "hidden", K_STY = "style", K_SETT = "settings", K_DISP = "display", K_POL = "policy", K_LAS = "lockAutoSleep", K_GE = "guardEnabled", K_PIS = "pollIntervalSec", K_BPIS = "bgPollIntervalSec", K_GS = "guardStatus", K_CT = "cpuTopology", K_DC = "dismissedConfirms", K_TS = "timestamp", K_UCH = "unchanged", K_LID = "lidState", K_ASL = "asleep", K_DA = "displayAsleep";
 
 const CFG: readonly CfgEntry[] = [
   ["c0", "th", ["system", "light", "dark"], "theme"],
@@ -159,8 +159,17 @@ const grH = (d: PanelSnapshot | null | undefined): readonly [string, BadgeKind, 
 
 const effB = (d: PanelSnapshot | null | undefined): number | null => {
   const ds = d?.[K_DISP];
-  return optB !== null ? optB : !ds ? null : d[K_LID] === "closed" || ds[K_ASL] ? ds.savedPercent ?? ds.percent ?? 20 : ds.percent ?? ds.savedPercent ?? null;
+  return optB !== null ? optB : !ds ? null : d[K_LID] === "closed" || describeSessionDisplay(d)[K_ASL] ? ds.savedPercent ?? ds.percent ?? 20 : ds.percent ?? ds.savedPercent ?? null;
 };
+const setCls = (e: HTMLElement | null, c: string, on: boolean): void => {
+  if (!e) return;
+  const p = (e.className || "").split(/\s+/).filter((x) => x && x !== c);
+  if (on) p.push(c);
+  const n = p.join(" ");
+  if (e.className !== n) e.className = n;
+};
+const isBrightMuted = (d: PanelSnapshot | null | undefined): boolean =>
+  !!d && (d[K_LID] === "closed" || describeSessionDisplay(d)[K_ASL] === true);
 
 const paintCfm = (s = activeConfirm): void => {
   if (s) for (const [id, k] of [["cfm-t", s[1]], ["cfm-b", s[2]], ["cfm-rem", "q0"], ["cfm-no", "q1"], ["cfm-ok", "q2"]] as const) tx(id, I[k]);
@@ -232,11 +241,12 @@ function mount(): void {
   if (!$("h-lid")) {
     ap("bnr", "s#bnr-t.el", [".f.g6", 0, bs("bnr-det", "b.s", "a=bnr-det;h"), bs("bnr-act", "b.s", "a=bnr-retry;h"), bs("bnr-x", "b.x", "a=bnr-dismiss;t=×")]);
     ap("cfg-drawer", rw([".f.lb", 0, "s#ch", ["s#co.bg", "data-k=ok;h"]], bs("cx", "b.x", "a=cx;t=×")), ["#ce.bn", "data-k=wn;h", "s#cet"], "#cr.c.bt1.g8", [".r.co.m", 0, ["s.mn.el", 0, "s#cf", " ", "s#cp"], bs("cb", "b.s", "a=cp")]);
-    const tiles = [["k0", "h-lid-d", "h-lid", "m.el", "h-lid-s"], ["k1", "h-scr-d", "h-scr", "m.el", "h-scr-s"], ["k2", "h-thm-d", "h-thm", "m.mn.el", "h-fan-s"], ["k3", "h-pwr-d", "h-pwr", "m.el", "h-pwr-s", 1]] as const;
+    const tiles = [["k0", "h-lid-d", "h-lid", "m.el", "h-lid-s"], ["k1", "h-scr-d", "h-scr", "m.el", "h-scr-s"], ["klk", "h-lck-d", "h-lck", "m.el", "h-lck-s"], ["k2", "h-thm-d", "h-thm", "m.mn.el", "h-fan-s", 1]] as const;
     ap("hero-c", [".hg", 0, ...tiles.map(([k, d, v, sc, sub, bat]): Spec => {
-      const ch: Kid[] = [`#${k}.kl`, [".hv", 0, `s#${d}`, [`s#${v}${bat ? ".mn" : ""}`, "t=-"]]];
-      if (bat) ch.push(["#hbb.mb", "h", "#hbf.mf"]);
+      const ch: Kid[] = [`#${k}.kl`, [".hv", 0, `s#${d}`, [`s#${v}`, "t=-"]]];
+      if (bat) ch.push(["#hbb.mb", "h", "#hbf.mf"], ["#h-pwr.m.el", "t=-"]);
       ch.push([`#${sub}.${sc}`, "h"]);
+      if (bat) ch.push(["#h-pwr-s.m.el", "h"]);
       return ["", 0, ...ch];
     })]);
     ap("c1", rh("k7", ["s#mb.bg", "h"]), "#m-sum.m2.el", ["#mode-rail.sr", "r", ".th"], ["#ac-row.r.bt1", 0, "s#ac-lbl.m2", ["#ac-grp.ss.sg.sg2", "r"]], r1("s#k8.m2", [".f.g4", 0, bs("jd", "b.i.ns", "data-js=-1;t=−"), "s#sv.sv.mn", bs("ji", "b.i.ns", "data-js=1;t=+"), bs("ar", "b.s", "a=jauto")]));
@@ -245,7 +255,7 @@ function mount(): void {
     const c2 = $("c2"), c2f = $("c2f");
     if (c2) for (const sp of [
       rw([".f.lb.m0", 0, "s#k4.el", ["s#bt.bg", "h"]], ["s#bv.hn.mn", "t=-"]),
-      [".f.g6", 0, ["!.b.i.ns", "data-bs=-5;aria-label=-5%;t=−"], [`#${K_BT}.ns`, "role=slider;aria-labelledby=k4;tabindex=0;aria-valuemin=0;aria-valuemax=100", [".pr", 0, ".pf"], ".ph"], ["!.b.i.ns", "data-bs=5;aria-label=+5%;t=+"]],
+      [".f.g6#b-row", 0, ["!.b.i.ns", "data-bs=-5;aria-label=-5%;t=−"], [`#${K_BT}.ns`, "role=slider;aria-labelledby=k4;tabindex=0;aria-valuemin=0;aria-valuemax=100", [".pr", 0, ".pf"], ".ph"], ["!.b.i.ns", "data-bs=5;aria-label=+5%;t=+"]],
       ["#prs-grp.ps", "r"], ["#bc.m", "h"], ["s#scr-foot.m.el", "h"],
     ] as Spec[]) c2.insertBefore(nd(sp), c2f);
     ap("guard-card", rh("k5", ["s#h-grd.bg", "t=-"]), "#gs.m2.el", [".act2", 0, bs("guard-btn", "b.ns", "a=guard"), ["!.b.ns#las-btn", "a=las", "s.cd", "s#las-lbl"]], [".c.bt1.g4", 0, "s#tc-lbl.m2", ["#tc-grp.ss.sg", "r;style=--n:4"]], r1("s#int-lbl.m.el", bs("int-btn", "b.s.ns", "a=cfg")));
@@ -385,7 +395,7 @@ const showEmpty = (s: EmptyState): void => { emp = s; if (rawS === "emp") rawS =
 function patchI18n(): void {
   docEl.lang = lang;
   I = lang === "zh-CN" ? I18N.zh : I18N.en;
-  for (const id of "k0,k1,k2,k3,k4,k5,k6,ks,k7,k8,ar,k9,ka,kb,kc,kd".split(",")) tx(id, I[id]);
+  for (const id of "k0,k1,klk,k2,k3,k4,k5,k6,ks,k7,k8,ar,k9,ka,kb,kc,kd".split(",")) tx(id, I[id]);
   for (const [id, k] of [["ac-lbl", "c3"], ["tc-lbl", "c4"], ["las-lbl", "kl2"], ["int-btn", "a2"], ["ch", "a2"], ["cf", "c9"], ["cet", "cc"]] as const) tx(id, I[k]);
   tx("cb", cpOk ? `✓ ${I.cb}` : I.ca);
   for (const [lk] of CFG) tx("cl-" + lk, I[lk]);
@@ -436,10 +446,11 @@ function patchChrome(): void {
   vis("cfg-drawer", cfgO); vis("swp", first && cur); patchDot(); patchFb(); patchBnr();
 }
 
-function patchBright(pct: number, ok = true, sv = ok): void {
+function patchBright(pct: number, ok = true, sv = ok, muted = isBrightMuted(cur)): void {
   tx("bv", sv ? `${pct}%` : "-");
   const trk = $(K_BT);
   if (trk) { trk[K_STY].setProperty("--pct", `${pct}%`); sa(trk, "aria-valuenow", pct); sa(trk, AD, !ok); trk.tabIndex = ok ? 0 : -1; }
+  for (const id of ["bv", "b-row", K_BT, "prs-grp"]) setCls($(id), "b-muted", muted);
   for (const b of qa("[data-bs],[data-br]")) { (b as HTMLButtonElement)[K_DIS] = !ok; const v = da(b, "br"); if (v !== null) sa(b, AC, sv && +v === pct); }
 }
 
@@ -477,25 +488,26 @@ function patchAll(d: PanelSnapshot | null): void {
 
   patchDot(d);
   const bp = clampPercent(bp0), bk: BadgeKind = pwr === "ac" ? "ok" : pwr !== "battery" || bp0 == null ? "t3" : bp <= 20 ? "er" : bp <= 40 ? "wn" : "ok";
-  const scrK: BadgeKind = sd.locked || sd.zeroBacklight ? "wn" : sd[K_ASL] ? "in" : sd[K_ASL] === false ? "ok" : "t3";
+  const scrK: BadgeKind = sd[K_ASL] ? "in" : sd[K_ASL] === false ? "ok" : "t3";
+  const lckK: BadgeKind = sd.locked === true ? "wn" : sd.locked === false ? "ok" : "t3";
   const sleepCfg = d.clamshellCausesSleep === "no" ? I.df : d.clamshellCausesSleep === "yes" ? I.dg : "";
   const lpmStr = `${I.dh}${lang === "zh-CN" ? "" : " "}${d.lowPowerMode == 1 ? I.di : d.lowPowerMode == 0 ? I.dj : "—"}`;
 
-  for (const [id, k, x] of [["h-lid", lid === "open" ? "ok" : cl ? "ac" : "t3", lidS(lid)], ["h-scr", scrK, sd.combined || I.r2], ["h-thm", thK, thL], ["h-pwr", bk, pwrS(pwr, bp0)]] as const) {
+  for (const [id, k, x] of [["h-lid", lid === "open" ? "ok" : cl ? "ac" : "t3", lidS(lid)], ["h-scr", scrK, sd.displayText || I.r2], ["h-lck", lckK, sd.lockText || I.r2], ["h-thm", thK, thL], ["h-pwr", bk, pwrS(pwr, bp0)]] as const) {
     sda($(id + "-d"), "k", k); tx(id, x);
   }
+  const asl = sd[K_ASL] === true, muted = cl || asl;
   vtx("h-lid-s", sleepCfg);
-  vtx("h-scr-s", dispOk ? tr(cl ? "s3" : "s4", { n: cl ? rest : bV }) : "");
+  vtx("h-scr-s", "");
+  vtx("h-lck-s", "");
   vtx("h-fan-s", d.fan?.status === "fanless" ? I.f5 : fi.rpmText);
   vtx("h-pwr-s", lpmStr);
   vis("hbb", bp0 != null);
   const hbf = $("hbf"); if (hbf) { sda(hbf, "k", bk); hbf[K_STY].width = `${bp}%`; }
 
-  const asl = sd[K_ASL] ?? !!(disp.confirmedAsleep ?? disp[K_ASL]), zb = !cl && !asl && sd[K_ASL] === false && dispOk && (optB !== null ? optB === 0 : sd.zeroBacklight);
-  const rst = tr("d4", { n: rest });
-  setBg("bt", cl ? I.d0 : asl ? I.r3 : zb ? I.rb : sd[K_ASL] === false && dispOk ? I.r8 : "", cl ? "ac" : asl ? "in" : zb ? "wn" : "ok");
-  patchBright(bV, canT && dispOk, dispOk);
-  const cap = !dispOk ? I.d1 : cl ? `${disp.internalOffline || asl ? I.d2 : I.d3} · ${rst}` : asl ? `${I.r3} · ${rst}` : !gOff(d) && d[K_GS] === "thermal_cap" ? I.d5 : "";
+  setBg("bt", cl ? I.r4 : asl ? I.r3 : !gOff(d) && d[K_GS] === "thermal_cap" ? I.d5 : "", cl || asl ? "t3" : "wn");
+  patchBright(bV, canT && dispOk, dispOk, muted);
+  const cap = !dispOk ? I.d1 : cl ? `${I.r4} · ${tr("dm", { n: rest })}` : asl ? tr("dm", { n: rest }) : !gOff(d) && d[K_GS] === "thermal_cap" ? I.d5 : "";
   vis("bc", cap);
 
   setBg("h-grd", grL, grK);
@@ -522,7 +534,7 @@ function patchAll(d: PanelSnapshot | null): void {
   const mv = h.macosVersion && h.macosVersion !== "macOS" ? `macOS ${h.macosVersion}` : "macOS", dsParts = [sleepCfg, sd.combined].filter(Boolean);
   for (const [id, v] of [
     ["hs", `${lidS(lid)} · ${pwrS(pwr, bp0)} · ${pL0}`], ["m-sum", describeThrottleSummary(d, lang)], ["bc", cap],
-    ["scr-foot", sd.combined || ""], ["gs", describeGuardStatus(d, rest, lang)], ["sv", `${jobs}`], ["frpm", fi.rpmText],
+    ["scr-foot", ""], ["gs", describeGuardStatus(d, rest, lang)], ["sv", `${jobs}`], ["frpm", fi.rpmText],
     ["fcap", fi.caption], ["tp", `${topo} · ${tr("db", { n: memP })} · ${thL}`], ["dmu", fx(rm.usedGb)],
     ["dmt", `/ ${fx(rm.totalGb)} GB (${memP}%)`], ["dc", `${topo} · ${tr("dc", { n: fx(rm.compressedGb) })}`],
     ["dld", `${I.dd} ${ld || "-"}`], ["dsp", d.cpuSpeedLimitPct != null ? `${tr("de", { n: num(d.cpuSpeedLimitPct, 100) })} · ${up}` : up],
@@ -613,9 +625,9 @@ const runAct = async (lk: 0 | 1): Promise<void> => {
   patchChrome();
   try {
     const r = (await rpc(lk ? "clamshell_lock_screen" : "clamshell_sleep_display", {})) as PanelSnapshot & { verified?: boolean };
-    const ok = lk ? r?.verified !== false : r?.displayAsleep === true;
+    const ok = lk ? r?.verified !== false : r?.[K_DA] === true;
     if (cur && ok) {
-      cur = lk ? { ...cur, screenLocked: true } : { ...cur, displayAsleep: true, [K_DISP]: cur[K_DISP] ? { ...cur[K_DISP], [K_ASL]: true, confirmedAsleep: true } : cur[K_DISP] };
+      cur = lk ? { ...cur, screenLocked: true } : { ...cur, [K_DA]: true, [K_DISP]: cur[K_DISP] ? { ...cur[K_DISP], [K_ASL]: true, confirmedAsleep: true } : cur[K_DISP] };
       patchAll(cur);
     }
     setOk(lk ? (ok ? "s6" : "s5") : ok ? "s7" : "s8"); void refreshNow(true);

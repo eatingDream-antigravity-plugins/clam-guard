@@ -28,7 +28,7 @@ import {
 } from "../brightness.ts";
 import { App, applyHostStyleVariables, parseColorLum } from "../kit/bridge.ts";
 import type { BridgeMessageEvent, BridgeTargetWindow, BridgeWindow } from "../kit/bridge.ts";
-import { assertI18nParity, assertEnNoCjk, assertPanelInvariants } from "../kit/guard.ts";
+import { assertI18nParity, assertEnNoCjk, assertPanelInvariants, HARD_MAX_BYTES, WARN_BYTES } from "../kit/guard.ts";
 import {
   I18N,
   computeOptimisticState,
@@ -454,12 +454,12 @@ describe("Clam Guard Panel: Adaptive Polling, Brightness Coalescing, Fan Ownersh
   it("built dist/panel.html satisfies all Lucid Indigo & Panel Kit hard invariants", () => {
     const html = fs.readFileSync(path.join(PANEL_DIR, "dist", "panel.html"), "utf8");
     const report = assertPanelInvariants(html, {
-      maxBytes: 65_536,
-      hardMaxBytes: 65_536,
-      warnBytes: 57_344,
+      maxBytes: HARD_MAX_BYTES,
+      hardMaxBytes: HARD_MAX_BYTES,
+      warnBytes: WARN_BYTES,
       bootPlaceholder: "/*__MAC_CLAMSHELL_BOOT__*/",
     });
-    assert.ok(report.bytes < 65_536, `hard size gate failed: ${report.bytes} B >= 65536 B`);
+    assert.ok(report.bytes <= HARD_MAX_BYTES, `hard size gate failed: ${report.bytes} B > ${HARD_MAX_BYTES} B`);
     assertI18nParity(I18N.en, I18N.zh);
     assertEnNoCjk(I18N.en);
 
@@ -604,9 +604,10 @@ describe("Clam Guard Panel: Adaptive Polling, Brightness Coalescing, Fan Ownersh
       "bnr", "bnr-t", "bnr-act", "bnr-x",
       "k0", "h-lid-d", "h-lid", "h-lid-s",
       "k1", "h-scr-d", "h-scr", "h-scr-s",
+      "klk", "h-lck-d", "h-lck", "h-lck-s",
       "k2", "h-thm-d", "h-thm", "h-fan-s",
       "k3", "h-pwr-d", "h-pwr", "hbb", "hbf", "h-pwr-s",
-      "k4", "bt", "bv", "bright-track", "prs-grp", "bc", "scr-foot", "sleep-btn", "ks", "lock-btn", "k6",
+      "k4", "bt", "bv", "b-row", "bright-track", "prs-grp", "bc", "scr-foot", "sleep-btn", "ks", "lock-btn", "k6",
       "k5", "h-grd", "gs", "guard-btn", "las-btn", "las-lbl", "tc-lbl", "tc-grp", "int-lbl", "int-btn",
       "k7", "mb", "m-sum", "mode-rail", "ac-row", "ac-lbl", "ac-grp", "k8", "ar", "jd", "sv", "ji",
       "fan-card", "k9", "frpm", "fth", "frow2", "ka", "fctrl", "fown", "fcap",
@@ -848,13 +849,18 @@ describe("Clam Guard Panel: Adaptive Polling, Brightness Coalescing, Fan Ownersh
 
     assert.equal(byId.get("h-lid")!.textContent, "Open");
     assert.equal(byId.get("h-lid-s")!.textContent, "Stay-awake on");
-    assert.equal(byId.get("h-scr")!.textContent, "Screen On · Unlocked");
+    assert.equal(byId.get("h-scr")!.textContent, "Screen On");
+    assert.equal(byId.get("h-scr-s")!.textContent, "");
+    assert.equal(byId.get("h-lck")!.textContent, "Unlocked");
     assert.equal(byId.get("h-thm")!.textContent, "Nominal · 41.8°C");
     assert.equal(byId.get("h-fan-s")!.textContent, "L 2,140 · R 2,210 RPM");
     assert.equal(byId.get("h-pwr")!.textContent, "AC Power 95%");
     assert.equal(byId.get("ac-row")!.hidden, false, "When lid closes row must show under Auto mode");
     assert.equal(byId.get("guard-btn")!.textContent, "Disable Guard");
-    assert.equal(byId.get("bt")!.textContent, "Screen On");
+    assert.equal(byId.get("bt")!.hidden, true, "brightness status pill stays clean when awake");
+    assert.equal(byId.get("bv")!.className.includes("b-muted"), false);
+    assert.equal(byId.get("b-row")!.className.includes("b-muted"), false);
+    assert.equal(byId.get("prs-grp")!.className.includes("b-muted"), false);
     assert.equal(byId.get("frpm")!.textContent, "L 2,140 · R 2,210 RPM");
     assert.equal(byId.get("fctrl")!.textContent, "macOS (auto)");
     assert.equal(byId.get("fown")!.textContent, "Read-only");
@@ -1039,7 +1045,8 @@ describe("Clam Guard Panel: Adaptive Polling, Brightness Coalescing, Fan Ownersh
       "checking Don't ask again must persist dismissedConfirms via clamshell_configure"
     );
     assert.equal(byId.get("fb-t")!.textContent, "✓ Locked");
-    assert.ok(byId.get("h-scr")!.textContent.includes("Locked"));
+    assert.equal(byId.get("h-lck")!.textContent, "Locked");
+    assert.equal(byId.get("h-scr")!.textContent, "Screen On");
     assert.equal(byId.get("lock-btn")!.disabled, true, "lock button must disable when screenLocked === true");
     assert.equal(byId.get("k6")!.textContent, "Locked");
 
@@ -1077,7 +1084,15 @@ describe("Clam Guard Panel: Adaptive Polling, Brightness Coalescing, Fan Ownersh
     await new Promise((r) => setImmediate(r));
     assert.ok(rpcCalls.some((c) => c.name === "clamshell_sleep_display"), "must call clamshell_sleep_display");
     assert.ok(!rpcCalls.some((c) => c.name === "clamshell_set_brightness"), "sleep button must NEVER call clamshell_set_brightness");
-    assert.equal(byId.get("bv")!.textContent, "60%", "saved brightness display must remain 60%");
+    assert.equal(byId.get("bv")!.textContent, "60%", "saved brightness display must remain pure 60%");
+    assert.equal(byId.get("h-scr")!.textContent, "Screen Off");
+    assert.equal(byId.get("h-lck")!.textContent, "Locked");
+    assert.equal(byId.get("bv")!.className.includes("b-muted"), true, "brightness badge must mute when screen is off");
+    assert.equal(byId.get("b-row")!.className.includes("b-muted"), true, "brightness slider row must mute when screen is off");
+    assert.equal(byId.get("bright-track")!.className.includes("b-muted"), true);
+    assert.equal(byId.get("bright-track")!.getAttribute("aria-disabled"), "false", "open-lid asleep slider stays interactive for wake preset");
+    assert.equal(byId.get("prs-grp")!.className.includes("b-muted"), true, "brightness presets must mute when screen is off");
+    assert.equal(byId.get("bc")!.textContent, "Inactive while screen is off · wakes at 60%");
     assert.equal(byId.get("sleep-btn")!.disabled, true, "sleep button must disable when displayAsleep === true");
     assert.equal(byId.get("ks")!.textContent, "Screen Off");
 
@@ -1119,6 +1134,60 @@ describe("Clam Guard Panel: Adaptive Polling, Brightness Coalescing, Fan Ownersh
     assert.equal(byId.get("cfm-ov")!.hidden, false, "0% brightness must prompt on first trigger");
     appRoot.dispatch("click", { target: { closest: () => byId.get("cfm-no")! } });
     assert.equal(byId.get("cfm-ov")!.hidden, true);
+
+    // 6d. Closed lid keeps brightness muted & disabled, while 0% awake removes b-muted & separates Display Power from Brightness
+    emitWin("message", {
+      source: fakeParent,
+      data: {
+        jsonrpc: "2.0",
+        method: "ui/notifications/tool-result",
+        params: {
+          structuredContent: {
+            ...boot,
+            lidState: "closed",
+            screenLocked: true,
+            displayAsleep: true,
+            display: { available: true, confirmedAsleep: true, percent: 80, savedPercent: 80 },
+            hash: "h-closed-muted",
+          },
+        },
+      },
+    });
+    assert.equal(byId.get("h-lid")!.textContent, "Closed");
+    assert.equal(byId.get("h-scr")!.textContent, "Screen Off");
+    assert.equal(byId.get("h-lck")!.textContent, "Locked");
+    assert.equal(byId.get("bv")!.textContent, "80%");
+    assert.equal(byId.get("bv")!.className.includes("b-muted"), true);
+    assert.equal(byId.get("b-row")!.className.includes("b-muted"), true);
+    assert.equal(byId.get("bright-track")!.className.includes("b-muted"), true);
+    assert.equal(byId.get("prs-grp")!.className.includes("b-muted"), true);
+
+    emitWin("message", {
+      source: fakeParent,
+      data: {
+        jsonrpc: "2.0",
+        method: "ui/notifications/tool-result",
+        params: {
+          structuredContent: {
+            ...boot,
+            lidState: "open",
+            screenLocked: false,
+            displayAsleep: false,
+            display: { available: true, confirmedAsleep: false, percent: 0 },
+            hash: "h-awake-zero",
+          },
+        },
+      },
+    });
+    assert.equal(byId.get("h-lid")!.textContent, "Open");
+    assert.equal(byId.get("h-scr")!.textContent, "Screen On");
+    assert.equal(byId.get("h-lck")!.textContent, "Unlocked");
+    assert.equal(byId.get("bv")!.textContent, "0%");
+    assert.equal(byId.get("bv")!.className.includes("b-muted"), false);
+    assert.equal(byId.get("b-row")!.className.includes("b-muted"), false);
+    assert.equal(byId.get("bright-track")!.className.includes("b-muted"), false);
+    assert.equal(byId.get("bright-track")!.getAttribute("aria-disabled"), "false");
+    assert.equal(byId.get("prs-grp")!.className.includes("b-muted"), false);
 
     // 7. flushQueue transient error with concurrent pendingPatch preserves failed fields (and manual mode hides #ac-row!)
     let failFirstCfg: (() => void) | null = null;
@@ -1577,13 +1646,27 @@ describe("Clam Guard Panel: Adaptive Polling, Brightness Coalescing, Fan Ownersh
       describeSessionDisplay({ displayAsleep: true, screenLocked: true }, "zh-CN").combined,
       "已熄屏 · 已锁屏"
     );
+    const xdrOffZh = describeSessionDisplay(
+      { lidState: "open", displayAsleep: false, display: { available: true, confirmedAsleep: true, percent: 100, savedPercent: 100 }, screenLocked: false },
+      "zh-CN"
+    );
+    assert.equal(xdrOffZh.asleep, true);
+    assert.equal(xdrOffZh.zeroBacklight, false);
+    assert.equal(xdrOffZh.combined, "已熄屏 · 未锁屏");
+    const xdrOffEn = describeSessionDisplay(
+      { lidState: "open", displayAsleep: false, display: { available: true, asleep: true, percent: 0, savedPercent: 100 }, screenLocked: false },
+      "en"
+    );
+    assert.equal(xdrOffEn.asleep, true);
+    assert.equal(xdrOffEn.zeroBacklight, false);
+    assert.equal(xdrOffEn.combined, "Screen Off · Unlocked");
     assert.equal(
       describeSessionDisplay({ lidState: "open", displayAsleep: false, display: { available: true, percent: 0 }, screenLocked: false }, "zh-CN").combined,
-      "亮屏 · 背光 0% · 未锁屏"
+      "亮屏中 · 未锁屏"
     );
     assert.equal(
       describeSessionDisplay({ lidState: "open", displayAsleep: false, display: { available: true, percent: 0 }, screenLocked: false }, "en").combined,
-      "Screen On · 0% Backlight · Unlocked"
+      "Screen On · Unlocked"
     );
     assert.equal(
       describeSessionDisplay({ displayAsleep: false, display: { available: true, percent: 60 }, screenLocked: false }, "en").combined,

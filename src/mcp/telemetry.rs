@@ -950,13 +950,13 @@ impl<P: ProbeBackend, D: DisplayBackend> TelemetryEngine<P, D> {
         };
         let fresh_fan = mode != ProbeMode::Cached;
         let display = read_display_info(&self.display, &hw.lid_state, &guard_for_disp);
-        let display_asleep = hw.display_asleep.or({
-            if display.available {
-                Some(display.confirmed_asleep)
-            } else {
-                None
-            }
-        });
+        let display_asleep = if hw.display_asleep == Some(true) {
+            Some(true)
+        } else if display.available && !display.internal_offline {
+            Some(display.confirmed_asleep)
+        } else {
+            hw.display_asleep
+        };
         let temperature_c = hw.temperature_c.filter(|v| v.is_finite()).map(round1);
         let display_guard = guard_opt.as_ref().map(DisplayGuardSummary::from);
 
@@ -1335,6 +1335,166 @@ mod tests {
         assert!(refreshed.from_cache);
         assert_eq!(calls.load(Ordering::SeqCst), 2);
         assert_eq!(refreshed.snapshot.host.uptime_seconds, 3720);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn confirmed_asleep_overrides_false_hw_probe_while_zero_backlight_stays_screen_on() {
+        struct StaleAwakeProbe;
+        impl ProbeBackend for StaleAwakeProbe {
+            fn static_host(&self) -> StaticHostInfo {
+                StaticHostInfo {
+                    hostname: "xdr-mac".into(),
+                    chip: "Apple M3 Max".into(),
+                    macos_version: "15.4".into(),
+                    cpu_topology: CpuTopology {
+                        total: 14,
+                        performance_cores: 10,
+                        efficiency_cores: 4,
+                    },
+                }
+            }
+            fn lid_closed_fast(&self) -> Option<bool> {
+                Some(false)
+            }
+            fn probe_hardware(&self) -> HardwareProbe {
+                HardwareProbe {
+                    lid_state: "open".into(),
+                    clamshell_causes_sleep: "no".into(),
+                    power_source: "ac".into(),
+                    battery_pct: Some(100),
+                    battery_detail: "-InternalBattery-0\t100%; charged".into(),
+                    thermal_state: "ok".into(),
+                    thermal_pressure: "nominal".into(),
+                    temperature_c: Some(40.0),
+                    screen_locked: Some(false),
+                    // Simulate stale/buggy IOKit NormalModeActive=true returning Some(false).
+                    display_asleep: Some(false),
+                    cpu_speed_limit_pct: None,
+                    low_power_mode: "0".into(),
+                    memory: MemorySummary {
+                        total_gb: 36.0,
+                        used_gb: 12.0,
+                        compressed_gb: 0.0,
+                        used_pct: 33,
+                    },
+                    load_avg: [1.0, 1.0, 1.0],
+                    uptime_seconds: 7200,
+                    degraded: false,
+                }
+            }
+        }
+
+        struct ToggleDisplay {
+            asleep: Arc<AtomicBool>,
+            brightness: Arc<Mutex<f32>>,
+        }
+        impl DisplayBackend for ToggleDisplay {
+            fn get_displays(&self) -> (Vec<u32>, Vec<u32>) {
+                (vec![1], vec![])
+            }
+            fn is_asleep(&self, _id: u32) -> Option<bool> {
+                Some(self.asleep.load(Ordering::SeqCst))
+            }
+            fn get_brightness(&self, _id: u32) -> Option<f32> {
+                Some(*self.brightness.lock().unwrap())
+            }
+            fn set_brightness(&self, _id: u32, level: f32) -> bool {
+                *self.brightness.lock().unwrap() = level;
+                true
+            }
+            fn sleep_display_now(&self) -> bool {
+                true
+            }
+            fn lock_screen_now(&self) -> Result<LockScreenOutcome, String> {
+                Ok(LockScreenOutcome {
+                    method: "mock",
+                    verified: true,
+                })
+            }
+        }
+
+        let dir = std::env::temp_dir().join(format!(
+            "mac-clamshell-xdr-asleep-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let mut gs = load_guard_state(&dir);
+        gs.user_intent.saved_brightness = 1.0;
+        crate::state::save_guard_state(&dir, &gs).unwrap();
+
+        let asleep = Arc::new(AtomicBool::new(true));
+        let brightness = Arc::new(Mutex::new(1.0f32));
+        let engine = TelemetryEngine::new(
+            dir.clone(),
+            "mac-clamshell-mcp".into(),
+            StaleAwakeProbe,
+            ToggleDisplay {
+                asleep: Arc::clone(&asleep),
+                brightness: Arc::clone(&brightness),
+            },
+            TestFanSensor("active:0,0"),
+        );
+
+        // 1. Display asleep (confirmed_asleep == true) overrides hw.display_asleep == Some(false) in both ZH and EN.
+        engine
+            .configure(&SettingsPatch {
+                lang: Some("zh-CN".into()),
+                ..SettingsPatch::default()
+            })
+            .unwrap();
+        let snap_zh = engine.collect(true).snapshot;
+        assert!(snap_zh.display.confirmed_asleep);
+        assert_eq!(snap_zh.display_asleep, Some(true));
+        let sum_zh = summarize_for_model(&snap_zh);
+        assert!(
+            sum_zh.contains("开盖（已熄屏 · 未锁屏）"),
+            "unexpected zh lid summary: {sum_zh}"
+        );
+        assert!(
+            sum_zh.contains("已熄屏，唤醒后恢复 100%"),
+            "unexpected zh display summary: {sum_zh}"
+        );
+
+        engine
+            .configure(&SettingsPatch {
+                lang: Some("en".into()),
+                ..SettingsPatch::default()
+            })
+            .unwrap();
+        let snap_en = engine.collect(true).snapshot;
+        assert_eq!(snap_en.display_asleep, Some(true));
+        let sum_en = summarize_for_model(&snap_en);
+        assert!(
+            sum_en.contains("(Screen Off · Unlocked)"),
+            "unexpected en lid summary: {sum_en}"
+        );
+        assert!(
+            sum_en.contains("Screen Off, restores 100% on wake"),
+            "unexpected en display summary: {sum_en}"
+        );
+
+        // 2. Awake at 0% backlight (confirmed_asleep == false, percent == Some(0)) still reports Screen On · 0% Backlight.
+        asleep.store(false, Ordering::SeqCst);
+        *brightness.lock().unwrap() = 0.0;
+        engine
+            .configure(&SettingsPatch {
+                lang: Some("zh-CN".into()),
+                ..SettingsPatch::default()
+            })
+            .unwrap();
+        let snap_zero_zh = engine.collect(true).snapshot;
+        assert!(!snap_zero_zh.display.confirmed_asleep);
+        assert_eq!(snap_zero_zh.display_asleep, Some(false));
+        assert_eq!(snap_zero_zh.display.percent, Some(0));
+        let sum_zero_zh = summarize_for_model(&snap_zero_zh);
+        assert!(
+            sum_zero_zh.contains("0%（亮屏 · 背光 0%）"),
+            "unexpected zh zero-backlight summary: {sum_zero_zh}"
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }

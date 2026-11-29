@@ -36,7 +36,7 @@ export interface FanDescription {
 }
 
 const RAW =
-  "k0|Lid State|机盖状态;k1|~G & Lock|屏幕与~p;k2|Temp & Fans|温度与~u;k3|Power|电源与电池;k4|Built-in Display & Lock|~d与~p;k5|24/7 ~G ~I|24/7 护屏守护;k6|Lock ~G|立即~p;ks|Sleep ~G|一键~o;kl2|Sleep When Locked|~p~n~o;k7|Build & Task Throttling|~r编译限速;k8|Max parallel jobs|并发线程上限;ar|Auto|跟随档位;k9|Fans|~u;ka|Controlled by|控制方;kb|Details|详情;kc|CPU & Memory|CPU 与内存;kd|Load & Power|负载与电源;" +
+  "k0|Lid State|机盖状态;k1|Display Power|屏幕电源;klk|Screen Lock|锁屏状态;k2|Temp · Power|温度 · 电源;k3|Power|电源与电池;k4|Built-in Display & Lock|~d与~p;k5|24/7 ~G ~I|24/7 护屏守护;k6|Lock ~G|立即~p;ks|Sleep ~G|一键~o;kl2|Sleep When Locked|~p~n~o;k7|Build & Task Throttling|~r编译限速;k8|Max parallel jobs|并发线程上限;ar|Auto|跟随档位;k9|Fans|~u;ka|Controlled by|控制方;kb|Details|详情;kc|CPU & Memory|CPU 与内存;kd|Load & Power|负载与电源;" +
   "m0|Auto|~n;m1|Full|全速;m2|Gentle|温和;m3|Eco|省电;m4|Strict|强限;ms0|Auto: Full open / {ac} closed~A~c|开盖全速 / ~v{ac}~A~e;ms1|Manual {prof}~A~c|手动{prof}~A~e;" +
   "a0|~l|~n刷新;a1|Language|语言;a2|Check Interval|~t;a4|Refresh|刷新;a5|Dismiss|关闭;a6|Fewer jobs|减少线程;a7|More jobs|增加线程;" +
   "r0|Retry|重试;r1|Loading…|正在加载…;r2|Unknown|未知;r3|~a|~b;r4|Closed|已~v;r5|Open|已开盖;r6|Battery|电池;r7|AC Power|电源供电;r8|~j|~w中;rb|~j~A0% Backlight|~w~A背光 0%;r9|Locked|已~p;ra|Unlocked|未~p;" +
@@ -46,7 +46,7 @@ const RAW =
   "e0|~0refresh|刷新~x;e1|~0change ~i|~q调节~x;e2|~0lock|~p~x;e3|~0save|保存~x;e4|No ~f.|~y无~d。;e5|~H: 0–100.|~q需在 0–100 之间。;e6|Invalid request.|参数有误。;e7|Unknown action.|未知操作。;e8|~0sleep screen|~o~x;" +
   "b0|Disconnected|连接断开;b1|retry in {dur}|{dur}后重试;b2|~l off|~n刷新已关;b3|~mrefresh|~r刷新中;b4|Paused|暂停;b5|Updated {t}|更新于 {t};b6|Auto~A{dur}|~n~A{dur};b7|Manual|手动;b8|0% Dim|背光 0%;" +
   "p0|No limits|不限制;p1|Lower~C|降低优先级;p2|Efficiency cores only|仅能效核;p3|~m~D|~r优先级;p4|Priority +{n}|优先级 +{n};" +
-  "d0|Wake target|唤醒目标;d1|No ~f|无~d;d2|Lid closed~A~a|已~v~A~b;d3|Lid closed~A~j|已~v~A~w中;d4|~1|~B;d5|Dimmed for heat|高温降亮;" +
+  "d0|Wake target|唤醒目标;d1|No ~f|无~d;d2|Lid closed~A~a|已~v~A~b;d3|Lid closed~A~j|已~v~A~w中;d4|~1|~B;d5|Dimmed for heat|高温降亮;dm|Inactive while screen is off~Awakes at {n}%|熄屏未发光（唤醒恢复 {n}%）;" +
   "d6|Up {dur}|运行 {dur};d7|{n} cores|{n} 核;db|Mem {n}%|内存 {n}%;dc|{n} GB compressed|压缩 {n} GB;dd|Load|负载;de|CPU {n}%|CPU 限速 {n}%;df|Stay-awake on|防休眠已开;dg|System sleep|跟随休眠;dh|Low Power:|低电量：;di|On|开;dj|Off|关;dk|Off|不限;" +
   "x0|Some sensors unavailable.|部分传感器不可用。;x2|Hide|收起;" +
   "c0|Theme|外观;c1|Follow Agy|跟随 Agy;c2|Follow system|跟随系统;c3|When lid closes|~v切入;c4|Thermal ~H Cap|过热~n限亮;c5|Light|浅色;c6|Dark|深色;c7|Foreground~k|前台~t;c8|Background~k|~r~t;c9|Settings:|配置：;ca|Copy|复制;cb|Copied|已复制;cc|Invalid settings.json — kept previous config.|settings.json 有误，已保留旧配置。;" +
@@ -135,10 +135,10 @@ export function formatThermalDisplay(d: PanelSnapshot | null | undefined, l = "e
 }
 
 export function describeSessionDisplay(d: PanelSnapshot | null | undefined, l = "en"): { displayText: string; lockText: string; combined: string; asleep: boolean | null; zeroBacklight: boolean; locked: boolean | null } {
-  const ds = d?.display, rs = d?.displayAsleep ?? d?.display_asleep ?? (ds?.available ? ds.confirmedAsleep ?? ds.asleep : null) ?? null;
+  const ds = d?.display, ca = ds?.confirmedAsleep, da = ds?.asleep, rs = ca === true || da === true ? true : d?.displayAsleep ?? d?.display_asleep ?? (ds?.available ? ca ?? da : null) ?? null;
   const rl = d?.screenLocked ?? d?.screen_locked ?? null, asleep = typeof rs === "boolean" ? rs : null, locked = typeof rl === "boolean" ? rl : null;
   const zeroBacklight = asleep === false && d?.lidState !== "closed" && ds?.percent === 0;
-  const displayText = asleep === null ? "" : t(l, asleep ? "r3" : zeroBacklight ? "rb" : "r8"), lockText = locked === null ? "" : t(l, locked ? "r9" : "ra");
+  const displayText = asleep === null ? "" : t(l, asleep ? "r3" : "r8"), lockText = locked === null ? "" : t(l, locked ? "r9" : "ra");
   return { displayText, lockText, combined: [displayText, lockText].filter(Boolean).join(" · "), asleep, zeroBacklight, locked };
 }
 

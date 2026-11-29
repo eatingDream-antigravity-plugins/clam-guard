@@ -21,7 +21,7 @@ Clam Guard 能在你合上 MacBook 机盖时保持系统唤醒且内屏熄灭，
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/clamguard-dashboard-dark-zh.png">
   <source media="(prefers-color-scheme: light)" srcset="docs/images/clamguard-dashboard-light-zh.png">
-  <img src="docs/images/clamguard-dashboard-dark-zh.png" alt="Clam Guard 实时控制面板截图，展示开合盖状态、供电与温控、内屏亮度控制、限流档位及只读风扇信息" width="640">
+  <img src="docs/images/clamguard-dashboard-dark-zh.png" alt="Clam Guard 实时控制面板截图，独立展示机盖状态、屏幕电源、锁屏状态、内屏亮度、供电温控、限流档位及只读风扇信息" width="640">
 </picture>
 
 </div>
@@ -37,7 +37,7 @@ Clam Guard 能在你合上 MacBook 机盖时保持系统唤醒且内屏熄灭，
 | :--- | :--- |
 | **合盖自动控温限流** | 根据开合盖、插电/电池与 macOS 热压力自动调节 CPU 优先级与并发上限；开盖且凉爽时完全静默零打扰。 |
 | **外屏友好的 24/7 护屏守护** | 未接外屏合盖（或开启“锁屏自动熄屏”后锁屏满 4 秒）自动关闭内屏显示并在唤醒后保持原亮度；连接外屏时完整保留外屏工作不误休眠。 |
-| **硬件熄屏、调亮与一键锁屏** | 严格区分硬件熄屏（不改原亮度，动鼠标即恢复）与 `背光 0%`，合盖时仅保存唤醒目标亮度，并支持不中断后台任务的一键锁屏。 |
+| **四态独立监控、熄屏与锁屏** | 独立呈现**机盖状态**、**屏幕电源**、**锁屏状态**与**内屏亮度**（熄屏或合盖时自动置灰亮度区，仅保存唤醒目标亮度）；严格区分硬件熄屏（不改原亮度，动鼠标即恢复）与 `背光 0%`，并支持不中断后台任务的一键锁屏。 |
 | **只读温控与风扇透视** | 实时显示芯片温度（常规状态下同样可见 `°C`）、锁屏与熄屏状态、风扇 RPM 及当前控制方（系统或 `Macs Fan Control`、`TG Pro`、`smcFanControl`），全程只读零写入。 |
 | **原生 Rust、零 `sudo`** | 单个本地可执行文件，支持 Apple Silicon 与 Intel，零外网请求，配置采用仅当前用户可读写（`0600`）权限。 |
 

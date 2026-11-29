@@ -21,7 +21,7 @@ Clam Guard keeps a MacBook awake with the screen dark when you close the lid, an
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/clamguard-dashboard-dark.png">
   <source media="(prefers-color-scheme: light)" srcset="docs/images/clamguard-dashboard-light.png">
-  <img src="docs/images/clamguard-dashboard-dark.png" alt="Clam Guard live dashboard showing lid state, power, thermal pressure, built-in brightness controls, throttling mode, and read-only fan telemetry" width="640">
+  <img src="docs/images/clamguard-dashboard-dark.png" alt="Clam Guard live dashboard showing four independent states (lid, display power, screen lock, brightness), thermal pressure, power, throttling mode, and read-only fan telemetry" width="640">
 </picture>
 
 </div>
@@ -37,7 +37,7 @@ Clam Guard keeps a MacBook awake with the screen dark when you close the lid, an
 | :--- | :--- |
 | **Cooler closed-lid builds** | Automatically caps CPU priority and parallel jobs based on lid state, AC vs. battery, and macOS thermal pressure—and stays completely silent when your Mac is open and cool. |
 | **External-display-safe 24/7 guard** | Puts the built-in display to sleep when you close the lid undocked (or 4s after screen lock when `lockAutoSleep` is enabled) and restores your brightness when you open it; stays out of the way of external monitors when docked. |
-| **Hardware screen-off, brightness & lock** | Turn off display power instantly without changing brightness (`clamshell_sleep_display`), adjust built-in backlight (`0% Dim`–`100%`, queued safely while closed), or lock the screen without pausing background tasks. |
+| **4 independent states & brightness** | Tracks **Lid State**, **Display Power**, **Screen Lock**, and **Brightness** independently (muting brightness controls while asleep or closed), with instant display power-off (`clamshell_sleep_display`), `0% Dim`–`100%` backlight control, and background-safe screen lock. |
 | **Read-only thermal & fan telemetry** | Live SoC temperature (`°C` even when nominal), session lock, display sleep state, fan RPM, and whether macOS or a fan app (`Macs Fan Control`, `TG Pro`, `smcFanControl`) is in charge—with zero SMC writes. |
 | **Native Rust, zero `sudo`** | Single local binary for Apple Silicon and Intel Macs with zero outbound network calls and owner-only (`0600`) local settings. |
 
