@@ -36,12 +36,12 @@ export interface FanDescription {
 }
 
 const RAW =
-  "k0|Lid State|机盖状态;k1|Display Power|屏幕电源;klk|Screen Lock|锁屏状态;k2|Temp · Power|温度 · 电源;k3|Power|电源与电池;k4|Built-in Display & Lock|~d与~p;k5|24/7 ~G ~I|24/7 护屏守护;k6|Lock ~G|立即~p;ks|Sleep ~G|一键~o;kl2|Sleep When Locked|~p~n~o;k7|Build & Task Throttling|~r编译限速;k8|Max parallel jobs|并发线程上限;ar|Auto|跟随档位;k9|Fans|~u;ka|Controlled by|控制方;kb|Details|详情;kc|CPU & Memory|CPU 与内存;kd|Load & Power|负载与电源;" +
+  "k0|Lid State|机盖状态;k1|Display Power|屏幕电源;klk|Screen Lock|锁屏状态;k2|Temperature|温度;k3|Power|电源与电池;k4|Built-in Display & Lock|~d与~p;k5|24/7 ~G ~I|24/7 护屏守护;k6|Lock ~G|立即~p;ks|Sleep ~G|一键~o;kl2|Sleep When Locked|~p~n~o;ga|~I|常驻守护;k7|Build & Task Throttling|~r编译限速;k8|Max parallel jobs|并发线程上限;ar|Auto|跟随档位;k9|Fans|~u;ka|Controlled by|控制方;kb|Details|详情;kc|CPU & Memory|CPU 与内存;kd|Load & Power|负载与电源;" +
   "m0|Auto|~n;m1|Full|全速;m2|Gentle|温和;m3|Eco|省电;m4|Strict|强限;ms0|Auto: Full open / {ac} closed~A~c|开盖全速 / ~v{ac}~A~e;ms1|Manual {prof}~A~c|手动{prof}~A~e;" +
   "a0|~l|~n刷新;a1|Language|语言;a2|Check Interval|~t;a4|Refresh|刷新;a5|Dismiss|关闭;a6|Fewer jobs|减少线程;a7|More jobs|增加线程;" +
   "r0|Retry|重试;r1|Loading…|正在加载…;r2|Unknown|未知;r3|~a|~b;r4|Closed|已~v;r5|Open|已开盖;r6|Battery|电池;r7|AC Power|电源供电;r8|~j|~w中;rb|~j~A0% Backlight|~w~A背光 0%;r9|Locked|已~p;ra|Unlocked|未~p;" +
   "t0|Nominal|正常;t1|Warm|偏热;t2|Throttling|过热降频;t3|Critical|严重过热;" +
-  "g0|Disabled|未启用;g1|~6Protecting|~7~A保护中;g2|~6Thermal Cap|~7~A高温限亮;g3|Active|~7;g4|Idle|未启用;ge|Enable ~I|启用~s;gd|Disable ~I|停用~s;" +
+  "g0|Disabled|未启用;g1|~6Protecting|~7~A保护中;g2|~6Thermal Cap|~7~A高温限亮;g3|Active|~7;g4|Idle|待命;ge|Enable ~I|启用~s;gd|Disable ~I|停用~s;" +
   "s0|Saving…|正在保存…;s1|Saved|已保存;s2|Reconnected|已重新连接;s3|Restores {n}% on wake|~B;s4|~H {n}%|~q {n}%;s5|Lock~E|~F~p;s6|Locked|已~p;s7|~G off|已~o;s8|Sleep~E|~F~o;" +
   "e0|~0refresh|刷新~x;e1|~0change ~i|~q调节~x;e2|~0lock|~p~x;e3|~0save|保存~x;e4|No ~f.|~y无~d。;e5|~H: 0–100.|~q需在 0–100 之间。;e6|Invalid request.|参数有误。;e7|Unknown action.|未知操作。;e8|~0sleep screen|~o~x;" +
   "b0|Disconnected|连接断开;b1|retry in {dur}|{dur}后重试;b2|~l off|~n刷新已关;b3|~mrefresh|~r刷新中;b4|Paused|暂停;b5|Updated {t}|更新于 {t};b6|Auto~A{dur}|~n~A{dur};b7|Manual|手动;b8|0% Dim|背光 0%;" +

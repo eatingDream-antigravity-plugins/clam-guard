@@ -241,26 +241,22 @@ function mount(): void {
   if (!$("h-lid")) {
     ap("bnr", "s#bnr-t.el", [".f.g6", 0, bs("bnr-det", "b.s", "a=bnr-det;h"), bs("bnr-act", "b.s", "a=bnr-retry;h"), bs("bnr-x", "b.x", "a=bnr-dismiss;t=×")]);
     ap("cfg-drawer", rw([".f.lb", 0, "s#ch", ["s#co.bg", "data-k=ok;h"]], bs("cx", "b.x", "a=cx;t=×")), ["#ce.bn", "data-k=wn;h", "s#cet"], "#cr.c.bt1.g8", [".r.co.m", 0, ["s.mn.el", 0, "s#cf", " ", "s#cp"], bs("cb", "b.s", "a=cp")]);
-    const tiles = [["k0", "h-lid-d", "h-lid", "m.el", "h-lid-s"], ["k1", "h-scr-d", "h-scr", "m.el", "h-scr-s"], ["klk", "h-lck-d", "h-lck", "m.el", "h-lck-s"], ["k2", "h-thm-d", "h-thm", "m.mn.el", "h-fan-s", 1]] as const;
-    ap("hero-c", [".hg", 0, ...tiles.map(([k, d, v, sc, sub, bat]): Spec => {
-      const ch: Kid[] = [`#${k}.kl`, [".hv", 0, `s#${d}`, [`s#${v}`, "t=-"]]];
-      if (bat) ch.push(["#hbb.mb", "h", "#hbf.mf"], ["#h-pwr.m.el", "t=-"]);
-      ch.push([`#${sub}.${sc}`, "h"]);
-      if (bat) ch.push(["#h-pwr-s.m.el", "h"]);
-      return ["", 0, ...ch];
-    })]);
-    ap("c1", rh("k7", ["s#mb.bg", "h"]), "#m-sum.m2.el", ["#mode-rail.sr", "r", ".th"], ["#ac-row.r.bt1", 0, "s#ac-lbl.m2", ["#ac-grp.ss.sg.sg2", "r"]], r1("s#k8.m2", [".f.g4", 0, bs("jd", "b.i.ns", "data-js=-1;t=−"), "s#sv.sv.mn", bs("ji", "b.i.ns", "data-js=1;t=+"), bs("ar", "b.s", "a=jauto")]));
+    const tiles = [["k0", "h-lid-d", "h-lid", "m.el", "h-lid-s"], ["k1", "h-scr-d", "h-scr", "m.el", "h-scr-s"], ["klk", "h-lck-d", "h-lck", "m.el", "h-lck-s"], ["k2", "h-thm-d", "h-thm", "m.el", "h-fan-s"]] as const;
+    ap("hero-c", [".hg", 0, ...tiles.map(([k, d, v, sc, sub]): Spec =>
+      ["", 0, `#${k}.kl`, [".hv", 0, `s#${d}`, [`s#${v}`, "t=-"]], [`#${sub}.${sc}`, "h"]]
+    )]);
+    ap("c1", rh("k7", ["s#mb.bg", "h"]), "#m-sum.m2.el", ["#mode-rail.sr", "r", ".th"], ["#ac-row.r.bt1", 0, "s#ac-lbl.m2", ["#ac-grp.ss.sg.sg2", "r"]], r1("s#k8.m2", [".f.g4", 0, bs("jd", "b.i.ns", "data-js=-1;t=−"), "s#sv.sv", bs("ji", "b.i.ns", "data-js=1;t=+"), ["!.sw.ns#ar", "role=switch;aria-checked=true;a=jauto", "s#ar-lbl", ["s.sw-tk", 0, "s.sw-th"]]]));
     ap("sleep-btn", svgI("M12.5 9.8A5 5 0 0 1 6.2 3.5a5 5 0 1 0 6.3 6.3Z"), "s#ks");
     ap("lock-btn", svgI("M5.5 7.5V5a2.5 2.5 0 0 1 5 0v2.5", ["rect", "x=3;y=7.5;width=10;height=6.5;rx=1.5"]), "s#k6");
     const c2 = $("c2"), c2f = $("c2f");
     if (c2) for (const sp of [
-      rw([".f.lb.m0", 0, "s#k4.el", ["s#bt.bg", "h"]], ["s#bv.hn.mn", "t=-"]),
+      rw([".f.lb.m0", 0, "s#k4.el", ["s#bt.bg", "h"]], ["s#bv.hn", "t=-"]),
       [".f.g6#b-row", 0, ["!.b.i.ns", "data-bs=-5;aria-label=-5%;t=−"], [`#${K_BT}.ns`, "role=slider;aria-labelledby=k4;tabindex=0;aria-valuemin=0;aria-valuemax=100", [".pr", 0, ".pf"], ".ph"], ["!.b.i.ns", "data-bs=5;aria-label=+5%;t=+"]],
       ["#prs-grp.ps", "r"], ["#bc.m", "h"], ["s#scr-foot.m.el", "h"],
     ] as Spec[]) c2.insertBefore(nd(sp), c2f);
-    ap("guard-card", rh("k5", ["s#h-grd.bg", "t=-"]), "#gs.m2.el", [".act2", 0, bs("guard-btn", "b.ns", "a=guard"), ["!.b.ns#las-btn", "a=las", "s.cd", "s#las-lbl"]], [".guard-cap.bt1", 0, "s#tc-lbl.m2", ["#tc-grp.ss.sg", "r;style=--n:4"]], r1("s#int-lbl.m.el", bs("int-btn", "b.s.ns", "a=cfg")));
-    ap("fan-card", rw([".f.lb.m0", 0, svgI("M8 8c0-3 2.5-4 3-2s-1 2-3 2m0 0c3 0 4 2.5 2 3s-2-1-2-3m0 0c0 3-2.5 4-3 2s1-2 3-2m0 0c-3 0-4-2.5-2-3s2 1 2 3", ["circle", "cx=8;cy=8;r=1.3"], "fg"), "s#k9", ["s#frpm.fr.mn.el", "t=-"]], "s#fth.bg"), ["#frow2.r.bt1", 0, [".f.g8.m0", 0, "s#ka.kl", ["s#fctrl.el", "t=-"]], "s#fown.bg"], "#fcap.m");
-    ap("diag-tray", ["summary.r.ns", 0, ["s.f.g8.m0", 0, "s#kb.st", "s#tp.pv.m.el.mn"], svgI("m6 12 4-4-4-4", undefined, "ci")], [".tb", 0, [".tp", 0, [".c", 0, "#kc.kl", [".cv.mn", 0, ["s#dmu", "t=-"], "s#dmt.m2"], [".mb", 0, "#dmf.mf"], "#dc.m2"], [".c", 0, "#kd.kl", ["#dld.cv.mn", "t=-"], "#dsp.m2.mn", "#ds.m2", "#dlm.m2"]], [".c.tc", 0, "#de.ev"], ["footer.r.co.m", 0, ["s#dh.mn.el", 0, "s#dhi", " · ", "s#ht"], "s#ft.mn"]]);
+    ap("guard-card", rh("k5", ["s#h-grd.bg", "t=-"]), "#gs.m2", [".c", 0, [".sw-row", 0, "s#ga-lbl.m2", ["!.sw.ns#guard-btn", "role=switch;aria-checked=true;a=guard", ["s.sw-tk", 0, "s.sw-th"]]], [".sw-row", 0, "s#las-lbl.m2", ["!.sw.ns#las-btn", "role=switch;aria-checked=true;a=las", ["s.sw-tk", 0, "s.sw-th"]]]], [".guard-cap.bt1", 0, "s#tc-lbl.m2", ["#tc-grp.ss.sg", "r;style=--n:4"]]);
+    ap("fan-card", rw([".f.lb.m0", 0, svgI("M8 8c0-3 2.5-4 3-2s-1 2-3 2m0 0c3 0 4 2.5 2 3s-2-1-2-3m0 0c0 3-2.5 4-3 2s1-2 3-2m0 0c-3 0-4-2.5-2-3s2 1 2 3", ["circle", "cx=8;cy=8;r=1.3"], "fg"), "s#k9"]), ["#fan-kpis.fan-kpis", 0, ["#fan-c1", 0, "s#fk1.kl", ["s#fk1v.fan-kv", "t=-"]], ["#fan-c2", 0, "s#fk2.kl", ["s#fk2v.fan-kv", "t=-"]]], "#fcap.m");
+    ap("diag-tray", ["summary.r.ns", 0, ["s.f.g8.m0", 0, "s#kb.st", "s#tp.pv.m.el"], svgI("m6 12 4-4-4-4", undefined, "ci")], [".tb", 0, [".tp", 0, [".c", 0, "#kc.kl", [".cv", 0, ["s#dmu", "t=-"], "s#dmt.m2"], [".mb", 0, "#dmf.mf"], "#dc.m2"], [".c", 0, "#kd.kl", ["#dld.cv", "t=-"], "#dsp.m2", "#ds.m2", "#dlm.m2"]], [".c.tc", 0, "#de.ev"], ["footer.r.co.m", 0, ["s#dh.el", 0, "s#dhi"], "s#ft"]]);
     ap("cfm-ov", [".c.card.cfm", "role=dialog;aria-modal=true;aria-labelledby=cfm-t", "#cfm-t.lb", "#cfm-b.m2", ["label.f.g6.ns.m2.ck", 0, ["input#cfm-chk", "type=checkbox"], "s#cfm-rem"], [".f.g6.cfma", 0, bs("cfm-no", "b", "a=cfm-no"), bs("cfm-ok", "b.cta", "a=cfm-ok")]]);
     ap("emp", [".em.ee", 0, svgI("M3 4.5h10v6H3zM1.5 12.5h13"), "s.dt"], "#emp-msg.m2", [".f.g6", 0, bs("emp-btn", "b.cta", "a=refresh;h"), bs("emp-det", "b.s", "a=emp-det;h")]);
   }
@@ -395,17 +391,18 @@ const showEmpty = (s: EmptyState): void => { emp = s; if (rawS === "emp") rawS =
 function patchI18n(): void {
   docEl.lang = lang;
   I = lang === "zh-CN" ? I18N.zh : I18N.en;
-  for (const id of "k0,k1,klk,k2,k3,k4,k5,k6,ks,k7,k8,ar,k9,ka,kb,kc,kd".split(",")) tx(id, I[id]);
-  for (const [id, k] of [["ac-lbl", "c3"], ["tc-lbl", "c4"], ["las-lbl", "kl2"], ["int-btn", "a2"], ["ch", "a2"], ["cf", "c9"], ["cet", "cc"]] as const) tx(id, I[k]);
+  for (const id of "k0,k1,klk,k2,k3,k4,k5,k6,ks,k7,k8,k9,ka,kb,kc,kd".split(",")) tx(id, I[id]);
+  tx("ar-lbl", I.ar); tx("ga-lbl", I.ga);
+  for (const [id, k] of [["ac-lbl", "c3"], ["tc-lbl", "c4"], ["las-lbl", "kl2"], ["ch", "a2"], ["cf", "c9"], ["cet", "cc"]] as const) tx(id, I[k]);
   tx("cb", cpOk ? `✓ ${I.cb}` : I.ca);
   for (const [lk] of CFG) tx("cl-" + lk, I[lk]);
-  for (const p of "auto-chip:a0,lang-grp:a1,cfg-btn:a2,sleep-btn:ks,lock-btn:k6,las-btn:kl2,refresh-btn:a4,bnr-x:a5,cx:a5,jd:a6,ji:a7".split(",")) {
+  for (const p of "auto-chip:a0,lang-grp:a1,cfg-btn:a2,sleep-btn:ks,lock-btn:k6,las-btn:kl2,guard-btn:ga,ar:ar,refresh-btn:a4,bnr-x:a5,cx:a5,jd:a6,ji:a7".split(",")) {
     const [s, k] = p.split(":");
     sa($(s), "aria-label", I[k]);
   }
   for (const b of qa("button")) {
     let v = da(b, "br");
-    if (v !== null) { tx(b, +v === 0 ? I.b8 : `${+v}%`); continue; }
+    if (v !== null) { tx(b, `${+v}%`); continue; }
     v = da(b, "m") || da(b, "ac");
     if (v) { tx(b, mN(v)); continue; }
     v = da(b, "tc");
@@ -493,17 +490,23 @@ function patchAll(d: PanelSnapshot | null): void {
   const sleepCfg = d.clamshellCausesSleep === "no" ? I.df : d.clamshellCausesSleep === "yes" ? I.dg : "";
   const lpmStr = `${I.dh}${lang === "zh-CN" ? "" : " "}${d.lowPowerMode == 1 ? I.di : d.lowPowerMode == 0 ? I.dj : "—"}`;
 
-  for (const [id, k, x] of [["h-lid", lid === "open" ? "ok" : cl ? "ac" : "t3", lidS(lid)], ["h-scr", scrK, sd.displayText || I.r2], ["h-lck", lckK, sd.lockText || I.r2], ["h-thm", thK, thL], ["h-pwr", bk, pwrS(pwr, bp0)]] as const) {
+  const rawT = d.temperatureC ?? d.temperature_c, hasTemp = rawT != null && FIN(+rawT);
+  const thWord = thL.split(" · ")[0];
+  const thVal = hasTemp ? `${(+rawT).toFixed(1)}°C` : thWord !== I.r2 ? thWord : "—";
+  const thSub = hasTemp && thWord !== I.r2 ? thWord : "";
+  for (const [id, k, x] of [
+    ["h-lid", lid === "open" ? "ok" : cl ? "ac" : "t3", lid === "open" || cl ? lidS(lid) : "—"],
+    ["h-scr", scrK, sd.displayText || "—"],
+    ["h-lck", lckK, sd.lockText || "—"],
+    ["h-thm", thK, thVal],
+  ] as const) {
     sda($(id + "-d"), "k", k); tx(id, x);
   }
   const asl = sd[K_ASL] === true, muted = cl || asl;
   vtx("h-lid-s", sleepCfg);
   vtx("h-scr-s", "");
   vtx("h-lck-s", "");
-  vtx("h-fan-s", d.fan?.status === "fanless" ? I.f5 : fi.rpmText);
-  vtx("h-pwr-s", lpmStr);
-  vis("hbb", bp0 != null);
-  const hbf = $("hbf"); if (hbf) { sda(hbf, "k", bk); hbf[K_STY].width = `${bp}%`; }
+  vtx("h-fan-s", thSub);
 
   setBg("bt", cl ? I.r4 : asl ? I.r3 : !gOff(d) && d[K_GS] === "thermal_cap" ? I.d5 : "", cl || asl ? "t3" : "wn");
   patchBright(bV, canT && dispOk, dispOk, muted);
@@ -512,10 +515,9 @@ function patchAll(d: PanelSnapshot | null): void {
 
   setBg("h-grd", grL, grK);
   const gOn = !gOff(d), gBtn = $("guard-btn") as HTMLButtonElement | null;
-  if (gBtn) { gBtn[K_DIS] = !canT; sda(gBtn, "on", gOn); sda(gBtn, "ps", grP); sa(gBtn, AP, gOn); tx(gBtn, gOn ? I.gd : I.ge); }
+  if (gBtn) { gBtn[K_DIS] = !canT; sda(gBtn, "on", gOn); sda(gBtn, "ps", grP); sa(gBtn, AC, gOn); }
   const lasOn = (s[K_LAS] ?? s.lock_auto_sleep) !== false, lasBtn = $("las-btn") as HTMLButtonElement | null;
-  if (lasBtn) { lasBtn[K_DIS] = !canT || !gOn; sda(lasBtn, "on", gOn && lasOn); sa(lasBtn, AP, lasOn); tx("las-lbl", I.kl2); }
-  tx("int-lbl", `${I.c7}: ${pL(num(s[K_PIS]))} · ${I.c8}: ${pL(num(s[K_BPIS]))}`);
+  if (lasBtn) { lasBtn[K_DIS] = !canT || !gOn; sda(lasBtn, "on", gOn && lasOn); sa(lasBtn, AC, gOn && lasOn); }
   grp("tc", "" + num(s.thermalBrightCapPct), canT);
   const rail = $("mode-rail");
   if (rail) {
@@ -526,19 +528,32 @@ function patchAll(d: PanelSnapshot | null): void {
   grp("ac", s.acClosedProfile || "utility", canT);
   setBg("mb", p.modeSource === "manual" ? I.b7 : prof !== "normal" ? pL0 : "", p.modeSource === "manual" ? "ac" : prof === "strict" ? "er" : "wn");
   const tot = num(ct0.total, 8), jobs = num(p.maxJobs, tot), jobsOver = (s.maxJobsOverride ?? 0) > 0;
-  dis("ar", !canT || !jobsOver); sa($("ar"), AP, !jobsOver); dis("jd", !canT || jobs <= 1); dis("ji", !canT || jobs >= tot);
-  setBg("fth", thL, thK); vis("frow2", fi.showController);
-  if (fi.showController) { tx("fctrl", fi.controller); setBg("fown", fi.badgeText, fi.badgeKind, fi.tooltip); }
+  const arBtn = $("ar") as HTMLButtonElement | null;
+  if (arBtn) { arBtn[K_DIS] = !canT; sa(arBtn, AC, !jobsOver); }
+  dis("jd", !canT || !jobsOver || jobs <= 1); dis("ji", !canT || !jobsOver || jobs >= tot);
+
+  const fList = d.fan?.fans || [], z = lang === "zh-CN";
+  const fmtR = (r: unknown): string => `${M.max(0, M.round(num(r))).toLocaleString("en-US")} RPM`;
+  if (d.fan?.status === "ok" && fList.length >= 2) {
+    tx("fk1", z ? "左" : "Left"); tx("fk1v", fmtR(fList[0].rpm));
+    tx("fk2", z ? "右" : "Right"); tx("fk2v", fmtR(fList[1].rpm));
+    vis("fan-c2", 1);
+  } else if (d.fan?.status === "ok" && fList.length === 1) {
+    tx("fk1", I.k9); tx("fk1v", fmtR(fList[0].rpm)); vis("fan-c2", 0);
+  } else {
+    tx("fk1", I.k9); tx("fk1v", fi.rpmText); vis("fan-c2", 0);
+  }
   const pC = num(ct0.performanceCores), eC = num(ct0.efficiencyCores), het = pC > 0, topo = het ? `${pC}P+${eC}E` : tr("d7", { n: tot });
   const memP = clampPercent(rm.usedPct), up = tr("d6", { dur: fmtDur(h.uptimeSeconds, lang) }), ld = (h.loadAvg || []).map((v) => fx(v, 2)).join(" · ");
   const mv = h.macosVersion && h.macosVersion !== "macOS" ? `macOS ${h.macosVersion}` : "macOS", dsParts = [sleepCfg, sd.combined].filter(Boolean);
+  const pwrPart = pwr === "ac" || pwr === "battery" ? pwrS(pwr, bp0) : "";
   for (const [id, v] of [
-    ["hs", `${lidS(lid)} · ${pwrS(pwr, bp0)} · ${pL0}`], ["m-sum", describeThrottleSummary(d, lang)], ["bc", cap],
-    ["scr-foot", ""], ["gs", describeGuardStatus(d, rest, lang)], ["sv", `${jobs}`], ["frpm", fi.rpmText],
-    ["fcap", fi.caption], ["tp", `${topo} · ${tr("db", { n: memP })} · ${thL}`], ["dmu", fx(rm.usedGb)],
+    ["m-sum", describeThrottleSummary(d, lang)], ["bc", cap],
+    ["scr-foot", ""], ["gs", describeGuardStatus(d, rest, lang)], ["sv", `${jobs}`],
+    ["fcap", fi.caption], ["tp", `${topo} · ${tr("db", { n: memP })}`], ["dmu", fx(rm.usedGb)],
     ["dmt", `/ ${fx(rm.totalGb)} GB (${memP}%)`], ["dc", `${topo} · ${tr("dc", { n: fx(rm.compressedGb) })}`],
     ["dld", `${I.dd} ${ld || "-"}`], ["dsp", d.cpuSpeedLimitPct != null ? `${tr("de", { n: num(d.cpuSpeedLimitPct, 100) })} · ${up}` : up],
-    ["ds", dsParts.length ? dsParts.join(" · ") : "—"], ["dlm", lpmStr], ["dhi", `${h.hostname || "Mac"} · ${h.chip || "Mac"} · ${mv}`], ["cp", sp || "~/…/settings.json"],
+    ["ds", dsParts.length ? dsParts.join(" · ") : "—"], ["dlm", pwrPart ? `${pwrPart} · ${lpmStr}` : lpmStr], ["dhi", `${h.hostname || "Mac"} · ${h.chip || "Mac"} · ${mv}`], ["cp", sp || "~/…/settings.json"],
   ] as const) tx(id, v);
   const dmf = $("dmf"); if (dmf) { sda(dmf, "k", memP >= 85 ? "er" : memP >= 60 ? "wn" : "ok"); dmf[K_STY].width = `${memP}%`; }
   patchEnv(d, prof, het, p.niceLevel ?? 0); vis("ce", d.settingsError);
@@ -738,7 +753,11 @@ on(root, "click", (e: MouseEvent) => {
     const g = gOff(cur);
     return openConfirm(["mac_guard", g ? "ge" : "gd", "qg", (d) => queueCfg(d ? { [K_GE]: g, [K_DC]: d } : { [K_GE]: g })]);
   }
-  if (a === "jauto") return queueCfg({ maxJobsOverride: 0 });
+  if (a === "jauto") {
+    const jo = (cur?.[K_SETT]?.maxJobsOverride ?? 0) > 0;
+    const tot = num(cur?.[K_CT]?.total, 8), jobs = num(cur?.[K_POL]?.maxJobs, tot);
+    return queueCfg({ maxJobsOverride: jo ? 0 : M.max(1, M.min(tot, jobs)) });
+  }
   const bs = da(b, "bs"), br = da(b, "br"), js = da(b, "js"), dm = da(b, "m"), ac = da(b, "ac"), tc = da(b, "tc");
   if (bs !== null || br !== null) { const curB = effB(cur) ?? 20; return requestBrightness(bs !== null ? clampPercent(curB + +bs) : +br!, true, curB); }
   if (js !== null) { const tot = num(cur?.[K_CT]?.total, 8); return queueCfg({ maxJobsOverride: M.max(1, M.min(tot, num(cur?.[K_POL]?.maxJobs, tot) + +js)) }); }
