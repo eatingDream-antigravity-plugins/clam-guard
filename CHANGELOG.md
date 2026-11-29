@@ -2,6 +2,13 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.6.4](https://github.com/eatingDream-antigravity-plugins/clam-guard/compare/v1.6.3...v1.6.4) (2026-11-29)
+
+
+### Bug Fixes
+
+* **panel:** apply Clean-Slate responsive UX redesign and sync panel-kit ([#45](https://github.com/eatingDream-antigravity-plugins/clam-guard/issues/45)) ([f512221](https://github.com/eatingDream-antigravity-plugins/clam-guard/commit/f51222193106518323459959ba8938ee2ae1456d))
+
 ## [1.6.3](https://github.com/eatingDream-antigravity-plugins/clam-guard/compare/v1.6.2...v1.6.3) (2026-11-29)
 
 
