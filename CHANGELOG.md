@@ -2,6 +2,13 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.6.5](https://github.com/eatingDream-antigravity-plugins/clam-guard/compare/v1.6.4...v1.6.5) (2026-11-29)
+
+
+### Bug Fixes
+
+* **panel:** stretch 2-column dashboard cards to identical row height ([#47](https://github.com/eatingDream-antigravity-plugins/clam-guard/issues/47)) ([75c9eaf](https://github.com/eatingDream-antigravity-plugins/clam-guard/commit/75c9eaf5c4ba65b806badf32ece7f214fa5d82e5))
+
 ## [1.6.4](https://github.com/eatingDream-antigravity-plugins/clam-guard/compare/v1.6.3...v1.6.4) (2026-11-29)
 
 
