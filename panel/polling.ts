@@ -105,15 +105,23 @@ export function createAdaptivePoller<TRes extends PollerFetchResult = PollerFetc
     inF = (async (): Promise<TRes | null> => {
       let t0 = perfNow();
       try {
-        const exec = (): Promise<TRes | null> => { started = true; t0 = perfNow(); return fetcher({ force: pendF, reason }); };
+        const exec = (): Promise<TRes | null> => {
+          if (dead) return RN();
+          started = true; t0 = perfNow();
+          return fetcher({ force: pendF, reason });
+        };
         const r = await (rpcGate ? rpcGate.runPoll(exec) : exec());
+        if (dead) return null;
         err = 0; okT = now(); if (r?.unchanged) uh++;
         smp(perfNow() - t0, r?.serverMs);
         return r;
-      } catch (e) { err++; rec(); throw e; }
+      } catch (e) { if (!dead) { err++; rec(); } throw e; }
       finally {
-        inF = null; started = false; rec(); emit();
-        if (!dead) qd ? ((qd = false), void trigger({ force: true, reason: "queued" }).catch(NOOP)) : en && sched();
+        inF = null; started = false;
+        if (!dead) {
+          rec(); emit();
+          qd ? ((qd = false), void trigger({ force: true, reason: "queued" }).catch(NOOP)) : en && sched();
+        }
       }
     })();
     emit(); return inF;

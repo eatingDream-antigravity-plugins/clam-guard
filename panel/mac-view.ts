@@ -683,22 +683,26 @@ export function mountMacView(root: HTMLElement, host: MacViewHost): MacViewHandl
     setter: (percent) => (
       pollSeq++,
       gate.runAction(async () => {
+        if (destroyed) return cur as PanelSnapshot;
         const r = await rpc("set_brightness", { percent });
         const sc = r.structuredContent ?? r;
         pollSeq++;
-        if (sc?.hash) hash = sc.hash;
+        if (sc && !destroyed) applyData(sc);
         return sc;
       })
     ),
     onOptimistic: (p) => { optB = p; patchBright(p, canT, true); },
     onSyncChange: (s) => { bSync = s; patchFb(); },
     onCommit: (sc, target) => {
-      optB = null; if (sc) applyData(sc);
+      optB = null;
       const a = sc?.brightnessAction, isT = a?.mode === "saved_target";
       patchAll(cur); setOk(isT ? "s3" : "s4", { n: isT ? a?.savedPercent ?? target : a?.percent ?? target });
     },
     onRollback: (err, target) => {
-      optB = null; const ok = hasD(cur); patchBright(effB(cur) ?? 20, canT && ok, ok); setErr(err, "e1", () => void setB(target));
+      optB = null;
+      if (cur) patchAll(cur);
+      else { const ok = hasD(cur); patchBright(effB(cur) ?? 20, canT && ok, ok); }
+      setErr(err, "e1", () => void setB(target));
     },
   });
 
@@ -718,11 +722,15 @@ export function mountMacView(root: HTMLElement, host: MacViewHost): MacViewHandl
 
   const runAct = async (lk: 0 | 1): Promise<void> => {
     if ((lk ? locking : sleeping) || !canT) return;
+    const invalidated = gate.isBusy();
     lk ? (locking = true) : (sleeping = true);
     pollSeq++;
     patchChrome();
     try {
+      let ran = false;
       await gate.runAction(async () => {
+        if (destroyed) return;
+        ran = true;
         const r = await rpc(lk ? "lock_screen" : "sleep_display", {});
         if (destroyed) return;
         pollSeq++;
@@ -737,8 +745,13 @@ export function mountMacView(root: HTMLElement, host: MacViewHost): MacViewHandl
         }
         setOk(lk ? (ok ? "s6" : "s5") : ok ? "s7" : "s8");
       });
-      if (!destroyed) void host.requestRefresh(true);
-    } catch (e) { if (!destroyed) setErr(e, lk ? "e2" : "e8", () => void runAct(lk)); }
+      if (ran && !destroyed) void host.requestRefresh(true);
+    } catch (e) {
+      if (!destroyed) {
+        setErr(e, lk ? "e2" : "e8", () => void runAct(lk));
+        if (invalidated) void host.requestRefresh(false);
+      }
+    }
     finally { lk ? (locking = false) : (sleeping = false); if (!destroyed) patchChrome(); }
   };
 
@@ -751,6 +764,7 @@ export function mountMacView(root: HTMLElement, host: MacViewHost): MacViewHandl
         try {
           pollSeq++;
           await gate.runAction(async () => {
+            if (destroyed) return;
             const r = await rpc("configure", patch as Record<string, unknown>);
             if (destroyed) return;
             const sc = (r.structuredContent ?? r) as PanelSnapshot;

@@ -65,7 +65,9 @@ app.setThemePreference?.(initTheme);
 
 const rpcGate = createHostRpcGate();
 const callActionRpc = <T = ToolCallResult>(name: string, args: Record<string, unknown>): Promise<T> =>
-  rpcGate.runAction(() => app.callServerTool<T>({ name, arguments: args }));
+  rpcGate.runAction(() =>
+    canT ? app.callServerTool<T>({ name, arguments: args }) : Promise.reject(new Error("Host tools are unavailable"))
+  );
 let canT = false, autoW = true, fails = 0, obsHT: "light" | "dark" | null = null, savedHT = initSavedHT;
 
 const poller = createAdaptivePoller<PanelSnapshot>({
@@ -180,7 +182,7 @@ app.ontoolresult = (r) => {
 };
 app.onhostcontextchanged = (ctx: HostContext) => {
   view.syncHostLocale(typeof ctx?.locale === "string" ? ctx.locale : null);
-  if (canT && (ctx?.containerDimensions || ctx?.displayMode) && !rpcGate.isBusy() && !view.isBusy()) void poller.forceNow("host-context").catch(NOOP);
+  if (canT && (ctx?.containerDimensions || ctx?.displayMode) && !view.isBusy()) void poller.forceNow("host-context").catch(NOOP);
 };
 app.onteardown = () => { canT = false; detach(); poller.destroy(); view.destroy(); return {}; };
 

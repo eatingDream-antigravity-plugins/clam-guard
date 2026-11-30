@@ -2033,11 +2033,6 @@ describe("Clam Guard Panel: Adaptive Polling, Brightness Coalescing, Fan Ownersh
     assert.equal(inFlight, 1);
     assert.equal(maxInFlight, 1);
 
-    // 4. While user action (configure) is in flight, manual refresh stays queued until configure finishes
-    appRoot.dispatch("click", { target: { closest: () => byId.get("refresh-btn")! } });
-    assert.equal(wireCalls.length, 3);
-    assert.equal(maxInFlight, 1);
-
     wireCalls[2].respond({
       ...boot,
       settings: { ...boot.settings, modeOverride: "utility" },
@@ -2053,6 +2048,39 @@ describe("Clam Guard Panel: Adaptive Polling, Brightness Coalescing, Fan Ownersh
     assert.equal(maxInFlight, 1);
 
     wireCalls[3].respond({ unchanged: true, hash: "h2", timestamp: "2026-01-01T00:00:10Z", serverMs: 1 });
+    await new Promise((r) => setImmediate(r));
+    assert.equal(inFlight, 0);
+    assert.equal(maxInFlight, 1);
+
+    // 4. Separate sequence with NO refresh pending: start configure first, then click Refresh while configure is in flight
+    const ecoBtn2 = mkEl("m-eco2", { "data-m": "eco" });
+    appRoot.dispatch("click", { target: { closest: () => ecoBtn2 } });
+    assert.equal(wireCalls.length, 5);
+    assert.equal(wireCalls[4].name, "clamshell_configure");
+    assert.equal(inFlight, 1);
+
+    appRoot.dispatch("click", { target: { closest: () => byId.get("refresh-btn")! } });
+    assert.equal(wireCalls.length, 5, "refresh first requested during configure must wait until configure settles");
+    assert.equal(inFlight, 1);
+    assert.equal(maxInFlight, 1);
+
+    wireCalls[4].respond({
+      ...boot,
+      settings: { ...boot.settings, modeOverride: "eco" },
+      policy: { ...boot.policy, profile: "eco", modeSource: "manual", maxJobs: 2 },
+      hash: "h3",
+      serverMs: 1,
+    });
+    await new Promise((r) => setImmediate(r));
+    assert.equal(wireCalls.length, 6);
+    assert.equal(wireCalls[5].name, "clamshell_refresh");
+    assert.equal(wireCalls[5].args.force, true);
+    assert.equal(wireCalls[5].args.fresh, true);
+    assert.equal(wireCalls[5].args.ifHash, "h3");
+    assert.equal(inFlight, 1);
+    assert.equal(maxInFlight, 1);
+
+    wireCalls[5].respond({ unchanged: true, hash: "h3", timestamp: "2026-01-01T00:00:15Z", serverMs: 1 });
     await new Promise((r) => setImmediate(r));
     assert.equal(inFlight, 0);
     assert.equal(maxInFlight, 1);
