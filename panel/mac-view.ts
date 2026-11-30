@@ -27,80 +27,30 @@ export type ConfirmKey = "mac_lock" | "mac_sleep_display" | "mac_brightness_zero
 export type MacLogicalTool = "configure" | "set_brightness" | "lock_screen" | "sleep_display";
 
 export interface MacToolResponse {
-  ok: boolean;
-  isError?: boolean;
-  text?: string;
-  structuredContent?: PanelSnapshot & {
-    errorKind?: string;
-    errorDetail?: string;
-    verified?: boolean;
-    submitted?: boolean;
-  };
-  errorKind?: string;
-  errorDetail?: string;
+  ok: boolean; isError?: boolean; text?: string; errorKind?: string; errorDetail?: string;
+  structuredContent?: PanelSnapshot & { errorKind?: string; errorDetail?: string; verified?: boolean; submitted?: boolean };
 }
-
 export interface MacViewHost {
-  doc: Document;
-  win?: Window & typeof globalThis;
-  embedded: boolean;
-  isHidden?: () => boolean;
-  callTool: (
-    tool: MacLogicalTool,
-    args: Record<string, unknown>,
-    opts?: { timeout?: number }
-  ) => Promise<MacToolResponse>;
+  doc: Document; win?: Window & typeof globalThis; embedded: boolean; isHidden?: () => boolean;
+  callTool: (tool: MacLogicalTool, args: Record<string, unknown>, opts?: { timeout?: number }) => Promise<MacToolResponse>;
   copyText?: (text: string, okMsg?: string) => Promise<boolean>;
   notifyFlash?: (msg: string, tone?: "ok" | "er" | "wn") => void;
   requestRefresh: (fresh?: boolean) => Promise<unknown>;
-  reconnectHost?: () => Promise<unknown>;
-  isBridgeConnected?: () => boolean;
-  confirmAction?: (req: {
-    key: ConfirmKey;
-    title: string;
-    message: string;
-    confirmLabel: string;
-    danger?: boolean;
-  }) => Promise<boolean>;
-  onLangChange?: (choice: string, resolved: PanelLang) => void;
-  onThemeChange?: (pref: ThemePreference) => void;
-  onAutoToggle?: (enabled: boolean) => void;
-  onSaveSnapshot?: (snap: PanelSnapshot) => void;
-  onSaveDismissed?: (list: string[]) => void;
-  initialDismissed?: string[];
-  initialLang?: PanelLang;
-  initialTheme?: ThemePreference;
-  savedHostTheme?: "light" | "dark";
-  initialSnapshot?: PanelSnapshot | null;
-  bootStale?: boolean;
-  usedCache?: boolean;
+  reconnectHost?: () => Promise<unknown>; isBridgeConnected?: () => boolean;
+  confirmAction?: (req: { key: ConfirmKey; title: string; message: string; confirmLabel: string; danger?: boolean }) => Promise<boolean>;
+  onLangChange?: (choice: string, resolved: PanelLang) => void; onThemeChange?: (pref: ThemePreference) => void;
+  onAutoToggle?: (enabled: boolean) => void; onSaveSnapshot?: (snap: PanelSnapshot) => void; onSaveDismissed?: (list: string[]) => void;
+  initialDismissed?: string[]; initialLang?: PanelLang; initialTheme?: ThemePreference; savedHostTheme?: "light" | "dark";
+  initialSnapshot?: PanelSnapshot | null; bootStale?: boolean; usedCache?: boolean;
 }
-
-export interface MacViewState {
-  lang?: PanelLang;
-  snapshot?: PanelSnapshot | null;
-  childError?: string | null;
-  canCallTools: boolean;
-  themePref?: ThemePreference;
-  loadingInitial?: boolean;
-}
-
+export interface MacViewState { lang?: PanelLang; snapshot?: PanelSnapshot | null; childError?: string | null; canCallTools: boolean; themePref?: ThemePreference; loadingInitial?: boolean; }
 export interface MacViewHandle {
-  update(state: MacViewState): void;
-  applyToolSnapshot(snap: PanelSnapshot, wasPoll?: boolean): void;
-  setLoading(busy: boolean, resetSwipe?: boolean): void;
-  setBannerError(spec: ErrSpec | null): void;
-  showEmpty(spec: EmptyState): void;
-  setOffline(off: boolean): void;
-  setPollerMetrics(metrics: PollerMetrics): void;
-  syncHostLocale(locale: string | null | undefined): void;
-  syncFromSettings(snap: PanelSnapshot): void;
-  isBusy(): boolean;
-  nextPollSeq(): number;
-  curPollSeq(): number;
-  getSnapshot(): PanelSnapshot | null;
-  getHash(): string;
-  getThemeState(): { themePref: ThemePreference; themeLocked: boolean; savedHostTheme: "light" | "dark" };
+  update(state: MacViewState): void; applyToolSnapshot(snap: PanelSnapshot, wasPoll?: boolean): void;
+  setLoading(busy: boolean, resetSwipe?: boolean): void; setBannerError(spec: ErrSpec | null): void;
+  showEmpty(spec: EmptyState): void; setOffline(off: boolean): void; setPollerMetrics(metrics: PollerMetrics): void;
+  syncHostLocale(locale: string | null | undefined): void; syncFromSettings(snap: PanelSnapshot): void;
+  isBusy(): boolean; nextPollSeq(): number; curPollSeq(): number; getSnapshot(): PanelSnapshot | null;
+  getHash(): string; getThemeState(): { themePref: ThemePreference; themeLocked: boolean; savedHostTheme: "light" | "dark" };
   destroy(): void;
 }
 
@@ -170,7 +120,7 @@ export function mountMacView(root: HTMLElement, host: MacViewHost): MacViewHandl
   let drag = false, dragStartB = 20, defr = false, busyT: TimerId = null, spin = false, fails = 0, off = false;
   let bnrX = false, bnrE: ErrSpec | null = null, canT = false, autoEnabled = false, cfgO = false;
   let cfgT: TimerId = null, cpT: TimerId = null, cpOk = false, emp: EmptyState | null = null, rawS = "";
-  let lockNotice: { verified: boolean; text: string } | null = null;
+  let lockNotice: { verified: boolean; key: "s5" | "s6" } | null = null;
   let destroyed = false;
   let hostLoc: string | null = null;
   let lang: PanelLang = host.initialLang ?? resolvePanelLang({ settingsLang: cur?.[K_SETT]?.lang, bootLocale: cur?.locale });
@@ -280,7 +230,7 @@ export function mountMacView(root: HTMLElement, host: MacViewHost): MacViewHandl
       });
       return;
     }
-    if (dismissedSet.has(spec[0])) return spec[3](null);
+    if (embedded || dismissedSet.has(spec[0])) return spec[3](null);
     activeConfirm = spec;
     const chk = $("cfm-chk") as HTMLInputElement | null;
     if (chk) chk.checked = false;
@@ -702,7 +652,7 @@ export function mountMacView(root: HTMLElement, host: MacViewHost): MacViewHandl
       const lb = $("lock-bnr");
       if (lb) {
         vis(lb, !!lockNotice);
-        if (lockNotice) { sda(lb, "k", lockNotice.verified ? "ok" : "wn"); tx("lock-bnr-t", lockNotice.text); }
+        if (lockNotice) { sda(lb, "k", lockNotice.verified ? "ok" : "wn"); tx("lock-bnr-t", I[lockNotice.key]); }
       }
     }
     if (!embedded) {
@@ -760,9 +710,10 @@ export function mountMacView(root: HTMLElement, host: MacViewHost): MacViewHandl
     patchChrome();
     try {
       const r = await rpc(lk ? "lock_screen" : "sleep_display", {});
+      if (destroyed) return;
       const sc = (r.structuredContent ?? r) as PanelSnapshot & { verified?: boolean };
       const ok = lk ? sc?.verified !== false : sc?.[K_DA] === true;
-      if (lk) lockNotice = { verified: ok, text: I[ok ? "s6" : "s5"] };
+      if (lk) lockNotice = { verified: ok, key: ok ? "s6" : "s5" };
       if (cur && ok) {
         cur = lk ? { ...cur, screenLocked: true } : { ...cur, [K_DA]: true, [K_DISP]: cur[K_DISP] ? { ...cur[K_DISP], [K_ASL]: true, confirmedAsleep: true } : cur[K_DISP] };
         patchAll(cur);
@@ -771,19 +722,20 @@ export function mountMacView(root: HTMLElement, host: MacViewHost): MacViewHandl
       }
       setOk(lk ? (ok ? "s6" : "s5") : ok ? "s7" : "s8");
       void host.requestRefresh(true);
-    } catch (e) { setErr(e, lk ? "e2" : "e8", () => void runAct(lk)); }
-    finally { lk ? (locking = false) : (sleeping = false); patchChrome(); }
+    } catch (e) { if (!destroyed) setErr(e, lk ? "e2" : "e8", () => void runAct(lk)); }
+    finally { lk ? (locking = false) : (sleeping = false); if (!destroyed) patchChrome(); }
   };
 
   async function flushQ(): Promise<void> {
-    if (inF || !pend) return;
+    if (destroyed || inF || !pend) return;
     inF = syncing = true; patchFb();
     try {
-      while (pend) {
+      while (pend && !destroyed) {
         const patch: Partial<SettingsState> = pend, g = gen; pend = null;
         try {
           pollSeq++;
           const r = await rpc("configure", patch as Record<string, unknown>);
+          if (destroyed) return;
           const sc = (r.structuredContent ?? r) as PanelSnapshot;
           pollSeq++; conf = sc; if (sc.hash) hash = sc.hash; syncSnap(sc); host.onSaveSnapshot?.(sc);
           const ok = g === gen && !pend;
@@ -793,12 +745,14 @@ export function mountMacView(root: HTMLElement, host: MacViewHost): MacViewHandl
             if (cfgO) { tx("co", `✓ ${I.s1}`); vis("co", 1); ct(cfgT); cfgT = st(() => vis("co", 0), 2200); }
           }
         } catch (err) {
+          if (destroyed) return;
           if (pend) { pend = { ...patch, ...(pend as Partial<SettingsState>) }; continue; }
           cur = conf; patchAll(cur); setErr(err, "e3", () => queueCfg(patch)); break;
         }
       }
     } finally {
-      inF = false; syncing = !!pend; patchFb(); if (pend) void flushQ();
+      inF = false; syncing = !destroyed && !!pend;
+      if (!destroyed) { patchFb(); if (pend) void flushQ(); }
     }
   }
 
@@ -881,7 +835,7 @@ export function mountMacView(root: HTMLElement, host: MacViewHost): MacViewHandl
 
   const handleBrightPtr = (trk: HTMLElement, x: number): void => {
     const p = pctPtr(trk, x);
-    p === 0 && dragStartB > 0 && !dismissedSet.has("mac_brightness_zero") ? ((optB = 0), patchBright(0, canT, true)) : void setB(p, false);
+    p === 0 && dragStartB > 0 && (host.confirmAction || !dismissedSet.has("mac_brightness_zero")) ? ((optB = 0), patchBright(0, canT, true)) : void setB(p, false);
   };
   const onPtrDown = (e: PointerEvent): void => {
     if (e.button && e.button !== 0) return;
@@ -991,6 +945,7 @@ export function mountMacView(root: HTMLElement, host: MacViewHost): MacViewHandl
     destroy(): void {
       if (destroyed) return;
       destroyed = true;
+      pend = null; syncing = false;
       ct(busyT); ct(fbT); ct(cfgT); ct(cpT); bCtrl.destroy();
       offEv(scopeEl, "click", onClick);
       offEv(scopeEl, "pointerdown", onPtrDown);
