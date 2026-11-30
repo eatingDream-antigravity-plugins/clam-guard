@@ -2265,4 +2265,14 @@ describe("Clam Guard Panel: Adaptive Polling, Brightness Coalescing, Fan Ownersh
     assert.equal(gridRule.includes("align-items:start"), false, ".gd must not set align-items:start");
     assert.ok(stylesCss.includes(".gd>.card{height:100%;display:flex;flex-direction:column;justify-content:space-between}"));
   });
+
+  it("applies >=34px mobile touch targets and auto container height to thermal-cap radios in #tc-grp (clam-guard#49)", () => {
+    const stylesCss = fs.readFileSync(path.join(__dirname, "../styles.css"), "utf8");
+    const mobileLine = stylesCss
+      .split(/\r?\n/)
+      .find((line) => line.includes("@media(max-width:520px)"));
+    assert.ok(mobileLine, "styles.css must define @media(max-width:520px)");
+    assert.match(mobileLine, /\.guard-cap>#tc-grp\{[^}]*height:auto/);
+    assert.match(mobileLine, /\.guard-cap\s+\[role=radio\]\{[^}]*min-height:34px/);
+  });
 });
