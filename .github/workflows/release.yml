@@ -134,7 +134,6 @@ jobs:
             cp README.md "$STAGE/README.md"
             cp README.zh-CN.md "$STAGE/README.zh-CN.md"
             COPYFILE_DISABLE=1 tar -czf "${OUT}/${ARCHIVE}" -C "$STAGE" .
-            (cd "$OUT" && shasum -a 256 "$ARCHIVE" > "${ARCHIVE}.sha256" && cat "${ARCHIVE}.sha256")
             rm -rf "$STAGE"
           done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
@@ -154,11 +153,9 @@ jobs:
         with:
           name: dist-macos
           path: dist-artifacts
-      - name: Verify checksums
-        run: (cd dist-artifacts && sha256sum -c ./*.sha256)
-      - name: Upload release tarballs and checksums
+      - name: Upload release tarballs
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ inputs.tag || github.ref_name }}
           REPO: ${{ github.repository }}
-        run: gh release upload "$TAG" -R "$REPO" dist-artifacts/*.tar.gz dist-artifacts/*.tar.gz.sha256 --clobber
+        run: gh release upload "$TAG" -R "$REPO" dist-artifacts/*.tar.gz --clobber

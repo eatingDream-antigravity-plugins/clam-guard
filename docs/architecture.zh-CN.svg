@@ -160,7 +160,7 @@
 
   <rect x="744" y="532" width="332" height="44" rx="9" fill="#181C28" stroke="#F2F4F8" stroke-opacity="0.09"/>
   <text x="758" y="551" font-size="12" font-weight="650" fill="#F2F4F8">GitHub Actions · Release Please + macOS 打包</text>
-  <text x="758" y="567" font-size="10.5" fill="#A6B0C3">arm64 &amp; x86_64 · 路径脱敏 Rust · SHA-256 · gitleaks</text>
+  <text x="758" y="567" font-size="10.5" fill="#A6B0C3">arm64 &amp; x86_64 · 路径脱敏 Rust · gitleaks</text>
 
   <line x1="424" y1="437" x2="424" y2="414" stroke="#6E788E" stroke-width="1.6" stroke-dasharray="4 3" marker-end="url(#ad)"/>
   <line x1="910" y1="437" x2="910" y2="414" stroke="#6E788E" stroke-width="1.6" stroke-dasharray="4 3" marker-end="url(#ad)"/>

@@ -148,33 +148,6 @@ trap 'rm -rf "$TMPDIR_WORK"' EXIT HUP INT TERM
 
 printf 'Downloading %s (%s)...\n' "$ARCHIVE" "$VERSION"
 curl -fsSL -o "${TMPDIR_WORK}/${ARCHIVE}" "${BASE_URL}/${ARCHIVE}"
-curl -fsSL -o "${TMPDIR_WORK}/${ARCHIVE}.sha256" "${BASE_URL}/${ARCHIVE}.sha256"
-
-EXPECTED_SHA="$(awk '{print $1}' "${TMPDIR_WORK}/${ARCHIVE}.sha256" | head -n 1 | tr '[:upper:]' '[:lower:]')"
-case "$EXPECTED_SHA" in
-  ''|*[!0-9a-f]*)
-    printf 'install.sh: invalid SHA-256 checksum format\n' >&2
-    exit 1
-    ;;
-esac
-if ! printf '%s\n' "$EXPECTED_SHA" | LC_ALL=C grep -Eq '^[0-9a-f]{64}$'; then
-  printf 'install.sh: invalid SHA-256 checksum length\n' >&2
-  exit 1
-fi
-
-if command -v shasum >/dev/null 2>&1; then
-  ACTUAL_SHA="$(shasum -a 256 "${TMPDIR_WORK}/${ARCHIVE}" | awk '{print $1}')"
-elif command -v sha256sum >/dev/null 2>&1; then
-  ACTUAL_SHA="$(sha256sum "${TMPDIR_WORK}/${ARCHIVE}" | awk '{print $1}')"
-else
-  printf 'install.sh: neither shasum nor sha256sum found\n' >&2
-  exit 1
-fi
-
-if [ "$EXPECTED_SHA" != "$ACTUAL_SHA" ]; then
-  printf 'install.sh: SHA-256 mismatch!\n  expected: %s\n  actual:   %s\n' "$EXPECTED_SHA" "$ACTUAL_SHA" >&2
-  exit 1
-fi
 
 STAGE="${TMPDIR_WORK}/extract"
 mkdir -p "$STAGE"

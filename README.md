@@ -54,7 +54,7 @@ Clam Guard keeps a MacBook awake with the screen dark when you close the lid, an
 curl -fsSL https://raw.githubusercontent.com/eatingDream-antigravity-plugins/clam-guard/main/scripts/install.sh | sh
 ```
 
-<sub>Verifies the release archive SHA-256 automatically · Refreshes live Antigravity MCP servers via `RefreshMcpServers` automatically (use `--reload` outside Antigravity or `--no-reload` to skip) · Supports macOS (Apple Silicon & Intel) · Pin a tag with `MAC_CLAMSHELL_VERSION=vX.Y.Z` · Remove cleanly anytime with `curl -fsSL https://raw.githubusercontent.com/eatingDream-antigravity-plugins/clam-guard/main/scripts/install.sh | sh -s -- --uninstall`.</sub>
+<sub>Refreshes live Antigravity MCP servers via `RefreshMcpServers` automatically (use `--reload` outside Antigravity or `--no-reload` to skip) · Supports macOS (Apple Silicon & Intel) · Pin a tag with `MAC_CLAMSHELL_VERSION=vX.Y.Z` · Remove cleanly anytime with `curl -fsSL https://raw.githubusercontent.com/eatingDream-antigravity-plugins/clam-guard/main/scripts/install.sh | sh -s -- --uninstall`.</sub>
 
 Reload Antigravity to open **Clam Guard**, or run directly in your terminal:
 
