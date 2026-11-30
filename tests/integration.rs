@@ -1382,7 +1382,6 @@ fn install_scripts_enforce_security_hardening() {
         );
     }
     assert!(install_sh.contains("^v[0-9]+\\.[0-9]+\\.[0-9]+([-.][0-9A-Za-z.]+)?$"));
-    assert!(install_sh.contains("^[0-9a-f]{64}$"));
     assert!(install_sh.contains("find \"$STAGE\" -type l"));
 
     // Structural checks on install-launchagent.sh

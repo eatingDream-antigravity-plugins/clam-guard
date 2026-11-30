@@ -54,7 +54,7 @@ Clam Guard 能在你合上 MacBook 机盖时保持系统唤醒且内屏熄灭，
 curl -fsSL https://raw.githubusercontent.com/eatingDream-antigravity-plugins/clam-guard/main/scripts/install.sh | sh
 ```
 
-<sub>安装脚本自动校验发行版 SHA-256 · 在 Antigravity 内自动通过 `RefreshMcpServers` 热刷新 MCP 服务（外部终端可加 `--reload`，跳过可加 `--no-reload`）· 支持 macOS（Apple Silicon / Intel）· 可用 `MAC_CLAMSHELL_VERSION=vX.Y.Z` 指定版本 · 随时可用 `curl -fsSL https://raw.githubusercontent.com/eatingDream-antigravity-plugins/clam-guard/main/scripts/install.sh | sh -s -- --uninstall` 干净卸载。</sub>
+<sub>在 Antigravity 内自动通过 `RefreshMcpServers` 热刷新 MCP 服务（外部终端可加 `--reload`，跳过可加 `--no-reload`）· 支持 macOS（Apple Silicon / Intel）· 可用 `MAC_CLAMSHELL_VERSION=vX.Y.Z` 指定版本 · 随时可用 `curl -fsSL https://raw.githubusercontent.com/eatingDream-antigravity-plugins/clam-guard/main/scripts/install.sh | sh -s -- --uninstall` 干净卸载。</sub>
 
 重载 Antigravity 后打开 **Clam Guard** 面板，或直接在终端运行：
 
