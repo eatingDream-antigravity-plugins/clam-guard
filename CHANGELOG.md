@@ -2,6 +2,13 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.6.9](https://github.com/eatingDream-antigravity-plugins/clam-guard/compare/v1.6.8...v1.6.9) (2026-11-30)
+
+
+### Bug Fixes
+
+* remove release checksum verification and sync agy-mcp-kit v0.4.8 ([#56](https://github.com/eatingDream-antigravity-plugins/clam-guard/issues/56)) ([a679283](https://github.com/eatingDream-antigravity-plugins/clam-guard/commit/a6792831de40aff1fab927fcb3c4b401bca051f5))
+
 ## [1.6.8](https://github.com/eatingDream-antigravity-plugins/clam-guard/compare/v1.6.7...v1.6.8) (2026-11-30)
 
 
