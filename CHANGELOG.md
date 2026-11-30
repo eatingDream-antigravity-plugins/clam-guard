@@ -2,6 +2,13 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.7.1](https://github.com/eatingDream-antigravity-plugins/clam-guard/compare/v1.7.0...v1.7.1) (2026-11-30)
+
+
+### Bug Fixes
+
+* **panel:** enforce global maxInFlight=1 host RPC gate ([#61](https://github.com/eatingDream-antigravity-plugins/clam-guard/issues/61)) ([e0429fc](https://github.com/eatingDream-antigravity-plugins/clam-guard/commit/e0429fcefd97432b230c9b7ab495f384d759db87))
+
 ## [1.7.0](https://github.com/eatingDream-antigravity-plugins/clam-guard/compare/v1.6.9...v1.7.0) (2026-11-30)
 
 
