@@ -40,6 +40,7 @@ import {
   resolvePanelLang,
 } from "../model.ts";
 import type { PanelSnapshot } from "../model.ts";
+import { mountMacView } from "../mac-view.ts";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PANEL_DIR = path.resolve(__dirname, "..");
@@ -2274,5 +2275,229 @@ describe("Clam Guard Panel: Adaptive Polling, Brightness Coalescing, Fan Ownersh
     assert.ok(mobileLine, "styles.css must define @media(max-width:520px)");
     assert.match(mobileLine, /\.guard-cap>#tc-grp\{[^}]*height:auto/);
     assert.match(mobileLine, /\.guard-cap\s+\[role=radio\]\{[^}]*min-height:34px/);
+  });
+
+  it("mountMacView embedded mode omits standalone chrome, routes logical tools + confirmAction, and cleans up on destroy", async () => {
+    type NodeMap = Map<string, FakeNode>;
+    const makeFakeNode = (tag: string, refStore: NodeMap) => {
+      const attrs = new Map<string, string>();
+      const listeners = new Map<string, Array<(ev: unknown) => void>>();
+      const styleMap = new Map<string, string>();
+      let text = "";
+      const children: FakeNode[] = [];
+      let parent: FakeNode | null = null;
+      const node: FakeNode = {
+        nodeType: tag === "#text" ? 3 : 1,
+        tagName: tag,
+        className: "",
+        id: "",
+        title: "",
+        hidden: false,
+        disabled: false,
+        tabIndex: 0,
+        style: {
+          width: "",
+          cssText: "",
+          setProperty(k: string, v: string) { styleMap.set(k, v); },
+        },
+        get textContent(): string {
+          return node.nodeType === 3 || children.length === 0 ? text : children.map((c) => c.textContent).join("");
+        },
+        set textContent(v: string) {
+          text = String(v ?? "");
+          if (node.nodeType === 1) children.length = 0;
+        },
+        get lastElementChild(): FakeNode | null {
+          for (let i = children.length - 1; i >= 0; i -= 1) if (children[i].nodeType !== 3) return children[i];
+          return null;
+        },
+        children,
+        setAttribute(k: string, v: string) {
+          attrs.set(k, String(v));
+          if (k === "data-mc") refStore.set(String(v), node);
+        },
+        getAttribute(k: string) { return attrs.get(k) ?? null; },
+        removeAttribute(k: string) { attrs.delete(k); },
+        appendChild(c: FakeNode) { c._parent = node; children.push(c); return c; },
+        append(...ns: FakeNode[]) { for (const n of ns) { n._parent = node; children.push(n); } },
+        insertBefore(n: FakeNode, ref: FakeNode | null) {
+          n._parent = node;
+          const idx = ref ? children.indexOf(ref) : -1;
+          if (idx === -1) children.push(n); else children.splice(idx, 0, n);
+          return n;
+        },
+        replaceChildren(...ns: FakeNode[]) {
+          children.length = 0;
+          for (const n of ns) { n._parent = node; children.push(n); }
+        },
+        remove() {
+          if (node._parent) {
+            const idx = node._parent.children.indexOf(node);
+            if (idx >= 0) node._parent.children.splice(idx, 1);
+            node._parent = null;
+          }
+        },
+        addEventListener(t: string, fn: (ev: unknown) => void) {
+          const arr = listeners.get(t) ?? [];
+          arr.push(fn);
+          listeners.set(t, arr);
+        },
+        removeEventListener(t: string, fn: (ev: unknown) => void) {
+          listeners.set(t, (listeners.get(t) ?? []).filter((f) => f !== fn));
+        },
+        closest(sel: string) {
+          let cur: FakeNode | null = node;
+          while (cur) {
+            if (sel === "button" && cur.tagName.toLowerCase() === "button") return cur;
+            const attrM = sel.match(/^\[([a-z0-9-]+)(?:="([^"]*)")?\]$/i);
+            if (attrM) {
+              const val = cur.getAttribute(attrM[1]);
+              if (attrM[2] === undefined ? val !== null : val === attrM[2]) return cur;
+            }
+            cur = cur._parent ?? null;
+          }
+          return null;
+        },
+        querySelectorAll(sel: string) {
+          const out: FakeNode[] = [];
+          const walk = (cur: FakeNode) => {
+            for (const c of cur.children) {
+              if (sel === "button" && c.tagName.toLowerCase() === "button") out.push(c);
+              else if (sel.includes(",")) {
+                if (sel.split(",").some((p) => {
+                  const m = p.trim().match(/^\[([a-z0-9-]+)\]$/i);
+                  return m ? c.getAttribute(m[1]) !== null : false;
+                })) out.push(c);
+              } else {
+                const m = sel.match(/^\[([a-z0-9-]+)(?:="([^"]*)")?\]$/i);
+                if (m) {
+                  const val = c.getAttribute(m[1]);
+                  if (m[2] === undefined ? val !== null : val === m[2]) out.push(c);
+                }
+              }
+              walk(c);
+            }
+          };
+          walk(node);
+          return out;
+        },
+        dispatchClick() {
+          let stopped = false;
+          const ev = { target: node, preventDefault() {}, stopPropagation() { stopped = true; } };
+          let cur: FakeNode | null = node;
+          while (cur && !stopped) {
+            for (const fn of listenersFor(cur, "click")) fn(ev);
+            cur = cur._parent ?? null;
+          }
+        },
+        _listeners: listeners,
+        _parent: parent,
+      };
+      return node;
+    };
+    type FakeNode = {
+      nodeType: number;
+      tagName: string;
+      className: string;
+      id: string;
+      title: string;
+      hidden: boolean;
+      disabled: boolean;
+      tabIndex: number;
+      style: { width: string; cssText: string; setProperty(k: string, v: string): void };
+      textContent: string;
+      lastElementChild: FakeNode | null;
+      children: FakeNode[];
+      setAttribute(k: string, v: string): void;
+      getAttribute(k: string): string | null;
+      removeAttribute(k: string): void;
+      appendChild(c: FakeNode): FakeNode;
+      append(...ns: FakeNode[]): void;
+      insertBefore(n: FakeNode, ref: FakeNode | null): FakeNode;
+      replaceChildren(...ns: FakeNode[]): void;
+      remove(): void;
+      addEventListener(t: string, fn: (ev: unknown) => void): void;
+      removeEventListener(t: string, fn: (ev: unknown) => void): void;
+      closest(sel: string): FakeNode | null;
+      querySelectorAll(sel: string): FakeNode[];
+      dispatchClick(): void;
+      _listeners: Map<string, Array<(ev: unknown) => void>>;
+      _parent: FakeNode | null;
+    };
+    const listenersFor = (n: FakeNode, t: string) => n._listeners.get(t) ?? [];
+
+    const refs = new Map<string, FakeNode>();
+    const root = makeFakeNode("div", refs);
+    const fakeDoc = {
+      documentElement: makeFakeNode("html", refs),
+      createElement: (tag: string) => makeFakeNode(tag, refs),
+      createTextNode: (txt: string) => { const n = makeFakeNode("#text", refs); n.textContent = txt; return n; },
+      createElementNS: (_ns: string, tag: string) => makeFakeNode(tag, refs),
+      getElementById: () => { throw new Error("embedded mode must not call doc.getElementById"); },
+    } as unknown as Document;
+
+    const toolCalls: Array<{ tool: string; args: Record<string, unknown> }> = [];
+    const confirms: string[] = [];
+    const flashes: string[] = [];
+    let refreshes = 0;
+
+    const baseSnap: PanelSnapshot = {
+      lidState: "open",
+      powerSource: "ac",
+      batteryPct: 90,
+      thermalState: "nominal",
+      screenLocked: false,
+      displayAsleep: false,
+      host: { hostname: "mac", chip: "M3", macosVersion: "15.0", uptimeSeconds: 120, memory: { usedGb: 8, totalGb: 32, usedPct: 25 } },
+      cpuTopology: { total: 8 },
+      settings: { modeOverride: "auto", guardEnabled: true, lockAutoSleep: true, thermalBrightCapPct: 50, acClosedProfile: "utility" },
+      policy: { profile: "normal", modeSource: "auto", maxJobs: 8 },
+      display: { available: true, percent: 60, savedPercent: 60, asleep: false },
+      fan: { status: "ok", fans: [{ rpm: 1800 }, { rpm: 1850 }], controller: "System (macOS)" },
+    };
+
+    const handle = mountMacView(root as unknown as HTMLElement, {
+      doc: fakeDoc,
+      embedded: true,
+      initialLang: "en",
+      callTool: async (tool, args) => {
+        toolCalls.push({ tool, args });
+        if (tool === "lock_screen") {
+          return { ok: true, structuredContent: { ...baseSnap, verified: false, submitted: true } };
+        }
+        return { ok: true, structuredContent: { ...baseSnap, settings: { ...baseSnap.settings, ...args } } };
+      },
+      confirmAction: async (req) => {
+        confirms.push(req.key);
+        return true;
+      },
+      notifyFlash: (msg) => flashes.push(msg),
+      requestRefresh: async () => { refreshes += 1; },
+    });
+
+    handle.update({ canCallTools: true, lang: "en", snapshot: baseSnap });
+    assert.equal(refs.has("auto-chip"), false, "embedded mode omits standalone auto-chip");
+    assert.equal(refs.has("lang-grp"), false, "embedded mode omits standalone lang-grp");
+    assert.equal(refs.has("cfg-drawer"), false, "embedded mode omits standalone cfg-drawer");
+    assert.equal(refs.get("h-lid")?.textContent, "Open");
+
+    // Clicking lock button routes through host.confirmAction("mac_lock") and shows unverified submitted banner
+    refs.get("lock-btn")!.dispatchClick();
+    await new Promise((r) => setTimeout(r, 0));
+    await new Promise((r) => setTimeout(r, 0));
+    assert.deepEqual(confirms, ["mac_lock"]);
+    assert.equal(toolCalls.some((c) => c.tool === "lock_screen"), true);
+    assert.equal(refs.get("lock-bnr")?.hidden, false);
+    assert.equal(refs.get("lock-bnr-t")?.textContent, I18N.en.s5);
+    assert.ok(refreshes >= 1);
+    assert.ok(flashes.length >= 1);
+
+    // Switching to zh-CN updates UI labels instantaneously
+    handle.update({ canCallTools: true, lang: "zh-CN", snapshot: { ...baseSnap, lidState: "closed", display: { available: true, percent: 0, savedPercent: 60, asleep: true } } });
+    assert.equal(refs.get("h-lid")?.textContent, I18N.zh.r4);
+    assert.equal(refs.get("bv")?.className.includes("b-muted"), true);
+
+    handle.destroy();
+    assert.equal(root.children.length, 0);
   });
 });

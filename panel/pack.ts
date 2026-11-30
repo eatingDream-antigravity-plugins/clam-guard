@@ -18,7 +18,7 @@ const templatePath = path.join(__dirname, "template.html");
 const distDir = path.join(__dirname, "dist");
 const outHtml = path.join(distDir, "panel.html");
 const BOOT_TOKEN = "/*__MAC_CLAMSHELL_BOOT__*/";
-const MODULES = ["kit/bridge.ts", "polling.ts", "brightness.ts", "model.ts"];
+const MODULES = ["kit/bridge.ts", "polling.ts", "brightness.ts", "model.ts", "mac-view.ts"];
 const SIZE_FAIL_BYTES = HARD_MAX_BYTES;
 const SIZE_WARN_BYTES = WARN_BYTES;
 
