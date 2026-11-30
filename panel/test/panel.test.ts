@@ -40,6 +40,7 @@ import {
   resolvePanelLang,
 } from "../model.ts";
 import type { PanelSnapshot } from "../model.ts";
+import { mountMacView } from "../mac-view.ts";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PANEL_DIR = path.resolve(__dirname, "..");
@@ -50,30 +51,220 @@ const FAMILY_TOKENS = [
 ];
 
 interface FakeElement {
-  id: string;
-  disabled: boolean;
-  hidden: boolean;
-  checked?: boolean;
-  tabIndex: number;
-  className: string;
-  title: string;
-  style: { setProperty(): void; backgroundColor: string; colorScheme: string; width: string };
-  lastElementChild: FakeElement | null;
-  _textWrites?: number;
-  _children?: unknown[];
-  textContent: string;
-  focus?: () => void;
-  setAttribute(k: string, v: string): void;
-  getAttribute(k: string): string | null;
-  removeAttribute(k: string): void;
-  appendChild(c: unknown): unknown;
-  replaceChildren(...nodes: unknown[]): void;
-  addEventListener(t: string, fn: (ev?: unknown) => void): void;
-  removeEventListener(t: string, fn: (ev?: unknown) => void): void;
-  dispatch(t: string, ev?: unknown): void;
-  querySelector(sel: string): FakeElement | null;
-  querySelectorAll(): FakeElement[];
+  nodeType: number; tagName: string; id: string; disabled: boolean; hidden: boolean; checked?: boolean;
+  tabIndex: number; className: string; title: string; textContent: string; lastElementChild: FakeElement | null;
+  children: FakeElement[]; _textWrites?: number; _children?: unknown[]; _parent?: FakeElement | null;
+  _listeners?: Map<string, Array<(ev?: unknown) => void>>;
+  style: { setProperty(k: string, v: string): void; backgroundColor: string; colorScheme: string; width: string; cssText: string };
+  focus?: () => void; setAttribute(k: string, v: string): void; getAttribute(k: string): string | null;
+  removeAttribute(k: string): void; appendChild(c: unknown): unknown; append(...ns: unknown[]): void;
+  insertBefore(n: unknown, ref?: unknown): unknown; replaceChildren(...nodes: unknown[]): void; remove(): void;
+  addEventListener(t: string, fn: (ev?: unknown) => void): void; removeEventListener(t: string, fn: (ev?: unknown) => void): void;
+  dispatch(t: string, ev?: unknown): void; dispatchClick(): void; closest(sel: string): FakeElement | null;
+  querySelector(sel: string): FakeElement | null; querySelectorAll(sel?: string): FakeElement[];
   getBoundingClientRect(): { width: number; height: number; left: number };
+}
+
+const FULL_PANEL_IDS = [
+  "boot-shell", "shell", "emp", "emp-msg", "emp-btn", "swp", "hd", "fb", "fb-p", "fb-d", "fb-t", "fb-r",
+  "auto-chip", "auto-lbl", "lang-grp", "cfg-btn", "refresh-btn", "bnr", "bnr-t", "bnr-act", "bnr-x",
+  "k0", "h-lid-d", "h-lid", "h-lid-s", "k1", "h-scr-d", "h-scr", "h-scr-s", "klk", "h-lck-d", "h-lck", "h-lck-s", "k2", "h-thm-d", "h-thm", "h-fan-s",
+  "k4", "bt", "bv", "b-row", "bright-track", "prs-grp", "bc", "scr-foot", "sleep-btn", "ks", "lock-btn", "k6",
+  "k5", "h-grd", "gs", "ga-lbl", "guard-btn", "las-btn", "las-lbl", "tc-lbl", "tc-grp",
+  "k7", "mb", "m-sum", "mode-rail", "ac-row", "ac-lbl", "ac-grp", "k8", "ar", "ar-lbl", "jd", "sv", "ji",
+  "fan-card", "k9", "fan-kpis", "fan-c1", "fk1", "fk1v", "fan-c2", "fk2", "fk2v", "fcap",
+  "diag-tray", "kb", "tp", "kc", "dmu", "dmt", "dmf", "dc", "kd", "dld", "dsp", "ds", "dlm", "ke", "ac-grp", "de", "dh", "dhi", "ht", "ft",
+  "cfm-ov", "cfm-t", "cfm-b", "cfm-chk", "cfm-rem", "cfm-no", "cfm-ok",
+];
+
+function createEventHub<T = unknown>() {
+  const map = new Map<string, Array<(ev: T) => void>>();
+  return {
+    map,
+    addEventListener(t: string, fn: (ev: T) => void) {
+      if (!map.has(t)) map.set(t, []);
+      map.get(t)!.push(fn);
+    },
+    removeEventListener(t: string, fn: (ev: T) => void) {
+      map.set(t, (map.get(t) || []).filter((f) => f !== fn));
+    },
+    emit(t: string, ev?: T) { for (const fn of map.get(t) || []) fn(ev as T); },
+  };
+}
+
+function matchFakeSel(c: FakeElement, sel: string): boolean {
+  if (sel.includes(",")) return sel.split(",").some((p) => matchFakeSel(c, p.trim()));
+  if (sel === "button") return c.tagName.toLowerCase() === "button";
+  const m = sel.match(/^\[([a-z0-9-]+)(?:="([^"]*)")?\]$/i);
+  if (!m) return false;
+  const val = c.getAttribute(m[1]);
+  return m[2] === undefined ? val !== null : val === m[2];
+}
+
+function createFakeDom(seedIds: readonly string[] = [], registerCreatedById = false) {
+  const byId = new Map<string, FakeElement>();
+  const refs = new Map<string, FakeElement>();
+  const mkEl = (id = "", attrs: Record<string, string> = {}, tag = "div"): FakeElement => {
+    const attrMap = new Map(Object.entries(attrs));
+    const listeners = new Map<string, Array<(ev?: unknown) => void>>();
+    const children: FakeElement[] = [];
+    let textVal = "";
+    let explicitLast: FakeElement | null = null;
+    const el: FakeElement = {
+      nodeType: tag === "#text" ? 3 : 1,
+      tagName: tag,
+      id,
+      disabled: false,
+      hidden: false,
+      tabIndex: 0,
+      className: "",
+      title: "",
+      style: { setProperty() {}, backgroundColor: "", colorScheme: "", width: "", cssText: "" },
+      children,
+      _listeners: listeners,
+      _parent: null,
+      get lastElementChild(): FakeElement | null {
+        if (explicitLast) return explicitLast;
+        for (let i = children.length - 1; i >= 0; i--) if (children[i].nodeType !== 3) return children[i];
+        return null;
+      },
+      set lastElementChild(v: FakeElement | null) { explicitLast = v; },
+      get textContent(): string {
+        return el.nodeType === 3 || children.length === 0 ? textVal : children.map((c) => c.textContent).join("");
+      },
+      set textContent(v: string) {
+        el._textWrites = (el._textWrites || 0) + 1;
+        textVal = String(v ?? "");
+        if (el.nodeType === 1) children.length = 0;
+      },
+      setAttribute(k, v) {
+        attrMap.set(k, String(v));
+        if (k === "data-mc") refs.set(String(v), el);
+      },
+      getAttribute(k) { return attrMap.has(k) ? attrMap.get(k)! : null; },
+      removeAttribute(k) { attrMap.delete(k); },
+      appendChild(c) {
+        const fe = c as FakeElement;
+        if (fe?.id && registerCreatedById) byId.set(fe.id, fe);
+        if (fe && typeof fe === "object") { fe._parent = el; children.push(fe); }
+        return c;
+      },
+      append(...ns) { for (const n of ns) el.appendChild(n); },
+      insertBefore(n, ref) {
+        const fe = n as FakeElement;
+        if (fe && typeof fe === "object") fe._parent = el;
+        const idx = ref ? children.indexOf(ref as FakeElement) : -1;
+        if (idx === -1) children.push(fe); else children.splice(idx, 0, fe);
+        return n;
+      },
+      replaceChildren(...nodes) {
+        children.length = 0;
+        for (const n of nodes) el.appendChild(n);
+        el._children = [...nodes];
+      },
+      remove() {
+        if (el._parent) {
+          const idx = el._parent.children.indexOf(el);
+          if (idx >= 0) el._parent.children.splice(idx, 1);
+          el._parent = null;
+        }
+      },
+      addEventListener(t, fn) {
+        if (!listeners.has(t)) listeners.set(t, []);
+        listeners.get(t)!.push(fn);
+      },
+      removeEventListener(t, fn) { listeners.set(t, (listeners.get(t) || []).filter((f) => f !== fn)); },
+      dispatch(t, ev) { for (const fn of listeners.get(t) || []) fn(ev); },
+      dispatchClick() {
+        let stopped = false;
+        const ev = { target: el, preventDefault() {}, stopPropagation() { stopped = true; } };
+        let cur: FakeElement | null = el;
+        while (cur && !stopped) {
+          for (const fn of cur._listeners?.get("click") || []) fn(ev);
+          cur = cur._parent ?? null;
+        }
+      },
+      closest(sel) {
+        let cur: FakeElement | null = el;
+        while (cur) { if (matchFakeSel(cur, sel)) return cur; cur = cur._parent ?? null; }
+        return null;
+      },
+      querySelector(sel) { const idM = sel.match(/^#(.+)$/); return idM ? byId.get(idM[1]) || null : null; },
+      querySelectorAll(sel) {
+        if (!sel) return [];
+        const out: FakeElement[] = [];
+        const walk = (cur: FakeElement) => {
+          for (const c of cur.children) { if (matchFakeSel(c, sel)) out.push(c); walk(c); }
+        };
+        walk(el);
+        return out;
+      },
+      getBoundingClientRect: () => ({ width: 380, height: 600, left: 0 }),
+    };
+    if (id) byId.set(id, el);
+    return el;
+  };
+  const appRoot = mkEl("app");
+  for (const id of seedIds) mkEl(id);
+  const makeDoc = (opts?: { isHidden?: () => boolean; listeners?: ReturnType<typeof createEventHub>; forbidGetById?: boolean }) => ({
+    documentElement: mkEl("__html"),
+    body: mkEl("__body"),
+    get hidden(): boolean { return opts?.isHidden ? opts.isHidden() : false; },
+    getElementById: (id: string) => {
+      if (opts?.forbidGetById) throw new Error("embedded mode must not call doc.getElementById");
+      return byId.get(id) || null;
+    },
+    querySelector: () => null,
+    createElement: (tag: string) => {
+      const e = mkEl("", registerCreatedById ? {} : { _tag: tag }, tag);
+      return registerCreatedById
+        ? new Proxy(e, {
+            set(target, prop, value) {
+              Reflect.set(target, prop, value);
+              if (prop === "id" && typeof value === "string" && value) byId.set(value, target);
+              return true;
+            },
+          })
+        : e;
+    },
+    createElementNS: (_ns: string, tag: string) => mkEl("", {}, tag),
+    createTextNode: (t: unknown) => { const n = mkEl("", {}, "#text"); n.textContent = String(t); return n; },
+    addEventListener: opts?.listeners ? opts.listeners.addEventListener : () => {},
+    removeEventListener: opts?.listeners ? opts.listeners.removeEventListener : () => {},
+  });
+  return { byId, refs, mkEl, appRoot, makeDoc };
+}
+
+function makeTestBoot(overrides: Partial<PanelSnapshot> = {}): PanelSnapshot {
+  return {
+    timestamp: "2026-01-01T00:00:00Z", locale: "en", lidState: "open", powerSource: "ac", batteryPct: 90,
+    thermalState: "ok", thermalPressure: "nominal", screenLocked: false, displayAsleep: false,
+    cpuTopology: { total: 8, performanceCores: 4, efficiencyCores: 4 },
+    host: { hostname: "mbp", chip: "Apple M3", macosVersion: "15.4", uptimeSeconds: 600, loadAvg: [1, 1, 1], memory: { usedGb: 8, totalGb: 16, compressedGb: 1, usedPct: 50 } },
+    settings: { modeOverride: "auto", maxJobsOverride: 0, guardEnabled: true, acClosedProfile: "utility", bgPollIntervalSec: 6 },
+    policy: { profile: "normal", autoProfile: "normal", modeSource: "auto", maxJobs: 8, niceLevel: 0 },
+    display: { available: true, percent: 60, savedPercent: 60, asleep: false },
+    fan: { status: "fanless", fans: [], smcMode: "none", controller: "System (macOS)", ownershipMode: "observer", readOnly: true },
+    guardStatus: "armed", hash: "h1", ...overrides,
+  };
+}
+
+function runVmPanel(script: string, opts: { parent: unknown; boot: PanelSnapshot | null; doc: unknown; winHub?: ReturnType<typeof createEventHub>; clockStart?: number; localStorage?: unknown; extra?: Record<string, unknown> }) {
+  let clock = opts.clockStart ?? 50_000, tid = 1;
+  const timers: Array<{ id: number; fn: () => void; ms: number; cleared: boolean }> = [];
+  class FakeDate extends Date { static override now(): number { return clock; } }
+  const ctx: Record<string, unknown> = {
+    window: { parent: opts.parent, innerWidth: 400, __MAC_CLAMSHELL_BOOT__: opts.boot, addEventListener: opts.winHub?.addEventListener ?? (() => {}), removeEventListener: opts.winHub?.removeEventListener ?? (() => {}) },
+    document: opts.doc, navigator: { language: "en-US" }, performance: { now: () => clock }, Date: FakeDate,
+    setTimeout: (fn: () => void, ms: number) => { const id = tid++; timers.push({ id, fn, ms, cleared: false }); return id; },
+    clearTimeout: (id: number) => { const t = timers.find((x) => x.id === id); if (t) t.cleared = true; },
+    requestAnimationFrame: (fn: () => void) => fn(), console,
+    ...(opts.localStorage ? { localStorage: opts.localStorage } : {}),
+    ...(opts.extra ?? {}),
+  };
+  ctx.globalThis = ctx;
+  vm.runInNewContext(script, ctx);
+  return { timers, advanceClock: (ms: number) => { clock += ms; }, getClock: () => clock };
 }
 
 describe("Clam Guard Panel: Adaptive Polling, Brightness Coalescing, Fan Ownership & Lucid Indigo UI", () => {
@@ -532,110 +723,16 @@ describe("Clam Guard Panel: Adaptive Polling, Brightness Coalescing, Fan Ownersh
     const m = html.match(/<script(?:\s+type="module")?>([\s\S]+)<\/script>/);
     assert.ok(m, "missing single inline script");
 
-    const byId = new Map<string, FakeElement>();
-    const mkEl = (id = "", attrs: Record<string, string> = {}): FakeElement => {
-      const attrMap = new Map(Object.entries(attrs));
-      let textVal = "";
-      const listeners = new Map<string, Array<(ev?: unknown) => void>>();
-      const children: unknown[] = [];
-      const el: FakeElement = {
-        id,
-        disabled: false,
-        hidden: false,
-        tabIndex: 0,
-        className: "",
-        title: "",
-        style: { setProperty() {}, backgroundColor: "", colorScheme: "", width: "" },
-        lastElementChild: null,
-        get textContent(): string {
-          return textVal;
-        },
-        set textContent(v: string) {
-          el._textWrites = (el._textWrites || 0) + 1;
-          textVal = String(v);
-        },
-        setAttribute(k, v) {
-          attrMap.set(k, String(v));
-        },
-        getAttribute(k) {
-          return attrMap.has(k) ? attrMap.get(k)! : null;
-        },
-        removeAttribute(k) {
-          attrMap.delete(k);
-        },
-        appendChild(c) {
-          children.push(c);
-          return c;
-        },
-        replaceChildren(...nodes) {
-          children.length = 0;
-          children.push(...nodes);
-          el._children = [...nodes];
-        },
-        addEventListener(t, fn) {
-          if (!listeners.has(t)) listeners.set(t, []);
-          listeners.get(t)!.push(fn);
-        },
-        removeEventListener(t, fn) {
-          listeners.set(
-            t,
-            (listeners.get(t) || []).filter((f) => f !== fn)
-          );
-        },
-        dispatch(t, ev) {
-          for (const fn of listeners.get(t) || []) fn(ev);
-        },
-        querySelector(sel) {
-          const idM = sel.match(/^#(.+)$/);
-          return idM ? byId.get(idM[1]) || null : null;
-        },
-        querySelectorAll() {
-          return [];
-        },
-        getBoundingClientRect() {
-          return { width: 380, height: 600, left: 0 };
-        },
-      };
-      if (id) byId.set(id, el);
-      return el;
-    };
-
-    const appRoot = mkEl("app");
-    for (const id of [
-      "boot-shell", "shell", "emp", "emp-msg", "emp-btn", "swp",
-      "hd", "fb", "fb-p", "fb-d", "fb-t", "fb-r",
-      "auto-chip", "auto-lbl", "lang-grp", "cfg-btn", "refresh-btn",
-      "bnr", "bnr-t", "bnr-act", "bnr-x",
-      "k0", "h-lid-d", "h-lid", "h-lid-s",
-      "k1", "h-scr-d", "h-scr", "h-scr-s",
-      "klk", "h-lck-d", "h-lck", "h-lck-s",
-      "k2", "h-thm-d", "h-thm", "h-fan-s",
-      "k4", "bt", "bv", "b-row", "bright-track", "prs-grp", "bc", "scr-foot", "sleep-btn", "ks", "lock-btn", "k6",
-      "k5", "h-grd", "gs", "ga-lbl", "guard-btn", "las-btn", "las-lbl", "tc-lbl", "tc-grp",
-      "k7", "mb", "m-sum", "mode-rail", "ac-row", "ac-lbl", "ac-grp", "k8", "ar", "ar-lbl", "jd", "sv", "ji",
-      "fan-card", "k9", "fan-kpis", "fan-c1", "fk1", "fk1v", "fan-c2", "fk2", "fk2v", "fcap",
-      "diag-tray", "kb", "tp", "kc", "dmu", "dmt", "dmf", "dc",
-      "kd", "dld", "dsp", "ds", "dlm", "de", "dh", "dhi", "ht", "ft",
-      "cfm-ov", "cfm-t", "cfm-b", "cfm-chk", "cfm-rem", "cfm-no", "cfm-ok",
-    ]) {
-      const e = mkEl(id);
-      if (id === "sleep-btn") e.setAttribute("data-a", "sleep");
-      if (id === "lock-btn") e.setAttribute("data-a", "lock");
-      if (id === "guard-btn") e.setAttribute("data-a", "guard");
-      if (id === "las-btn") e.setAttribute("data-a", "las");
-      if (id === "cfm-ok") e.setAttribute("data-a", "cfm-ok");
-      if (id === "cfm-no") e.setAttribute("data-a", "cfm-no");
-      if (id === "cfm-ov") e.hidden = true;
-      if (id === "auto-chip") e.lastElementChild = byId.get("auto-lbl") || mkEl("auto-lbl");
+    const { byId, mkEl, appRoot, makeDoc } = createFakeDom(FULL_PANEL_IDS);
+    for (const [id, a] of [["sleep-btn", "sleep"], ["lock-btn", "lock"], ["guard-btn", "guard"], ["las-btn", "las"], ["cfm-ok", "cfm-ok"], ["cfm-no", "cfm-no"]] as const) {
+      byId.get(id)!.setAttribute("data-a", a);
     }
+    byId.get("cfm-ov")!.hidden = true;
+    byId.get("auto-chip")!.lastElementChild = byId.get("auto-lbl")!;
 
-    const docEl = mkEl("__html");
-    const bodyEl = mkEl("__body");
     let docHidden = false;
-    const docListeners = new Map<string, Array<(ev?: unknown) => void>>();
-    const winListeners = new Map<string, Array<(ev?: unknown) => void>>();
-    const timers: Array<{ id: number; fn: () => void; ms: number; cleared: boolean }> = [];
-    let tid = 1;
+    const docHub = createEventHub();
+    const winHub = createEventHub();
     const rpcCalls: Array<{ name: string; arguments: Record<string, unknown> }> = [];
     const configureHandlers: Array<(id: unknown, args: Record<string, unknown>) => void> = [];
     let failNextRefresh = false;
@@ -648,9 +745,7 @@ describe("Clam Guard Panel: Adaptive Polling, Brightness Coalescing, Fan Ownersh
     let roDisconnected = false;
     let ioDisconnected = false;
 
-    const emitWin = (type: string, ev: unknown): void => {
-      for (const fn of winListeners.get(type) || []) fn(ev);
-    };
+    const emitWin = winHub.emit;
 
     const fakeParent = {
       postMessage(msg: { id?: unknown; method?: string; params?: { name: string; arguments: Record<string, unknown> } }): void {
@@ -723,130 +818,28 @@ describe("Clam Guard Panel: Adaptive Polling, Brightness Coalescing, Fan Ownersh
       },
     };
 
-    const boot: PanelSnapshot = {
-      timestamp: "2026-01-01T00:00:00Z",
-      locale: "en",
-      lidState: "open",
+    const boot = makeTestBoot({
       clamshellCausesSleep: "no",
-      powerSource: "ac",
       batteryPct: 95,
-      thermalState: "ok",
-      thermalPressure: "nominal",
       temperatureC: 41.8,
-      screenLocked: false,
-      displayAsleep: false,
       lowPowerMode: "0",
       cpuTopology: { total: 10, performanceCores: 6, efficiencyCores: 4 },
-      host: {
-        hostname: "mbp",
-        chip: "Apple M3",
-        macosVersion: "15.4",
-        uptimeSeconds: 3600,
-        loadAvg: [1, 1, 1],
-        memory: { usedGb: 8, totalGb: 16, compressedGb: 1, usedPct: 50 },
-      },
-      settings: {
-        modeOverride: "auto",
-        maxJobsOverride: 0,
-        guardEnabled: true,
-        acClosedProfile: "utility",
-        bgPollIntervalSec: 6,
-      },
+      host: { hostname: "mbp", chip: "Apple M3", macosVersion: "15.4", uptimeSeconds: 3600, loadAvg: [1, 1, 1], memory: { usedGb: 8, totalGb: 16, compressedGb: 1, usedPct: 50 } },
       policy: { profile: "normal", modeSource: "auto", maxJobs: 10, niceLevel: 0 },
       envVars: {},
-      display: { available: true, percent: 60, savedPercent: 60, asleep: false },
-      fan: {
-        status: "ok",
-        fans: [
-          { id: 0, label: "Left", rpm: 2140, manual: false },
-          { id: 1, label: "Right", rpm: 2210, manual: false },
-        ],
-        controller: "System (macOS)",
-        externalManagers: [],
-        ownershipMode: "observer",
-        readOnly: true,
-        sampledAtMs: 1700000000000,
-        stale: false,
-        note: "Read-only observer.",
-      },
-      guardStatus: "armed",
-      hash: "h1",
-    };
+      fan: { status: "ok", fans: [{ id: 0, label: "Left", rpm: 2140, manual: false }, { id: 1, label: "Right", rpm: 2210, manual: false }], controller: "System (macOS)", externalManagers: [], ownershipMode: "observer", readOnly: true, sampledAtMs: 1700000000000, stale: false, note: "Read-only observer." },
+    });
 
-    let clock = 50_000;
-    class FakeDate extends Date {
-      static override now(): number {
-        return clock;
-      }
-    }
-
-    const ctx: Record<string, unknown> = {
-      window: {
-        parent: fakeParent,
-        innerWidth: 400,
-        __MAC_CLAMSHELL_BOOT__: boot,
-        addEventListener(t: string, fn: (ev?: unknown) => void) {
-          if (!winListeners.has(t)) winListeners.set(t, []);
-          winListeners.get(t)!.push(fn);
-        },
-        removeEventListener(t: string, fn: (ev?: unknown) => void) {
-          winListeners.set(
-            t,
-            (winListeners.get(t) || []).filter((f) => f !== fn)
-          );
-        },
+    const { timers, advanceClock } = runVmPanel(m[1], {
+      parent: fakeParent,
+      boot,
+      doc: makeDoc({ isHidden: () => docHidden, listeners: docHub }),
+      winHub,
+      extra: {
+        ResizeObserver: class { observe() {} disconnect() { roDisconnected = true; } },
+        IntersectionObserver: class { observe() {} disconnect() { ioDisconnected = true; } },
       },
-      document: {
-        documentElement: docEl,
-        body: bodyEl,
-        get hidden(): boolean {
-          return docHidden;
-        },
-        getElementById: (id: string) => byId.get(id) || null,
-        querySelector: () => null,
-        createElement: (tag: string) => mkEl("", { _tag: tag }),
-        createTextNode: (t: unknown) => ({ textContent: String(t) }),
-        addEventListener(t: string, fn: (ev?: unknown) => void) {
-          if (!docListeners.has(t)) docListeners.set(t, []);
-          docListeners.get(t)!.push(fn);
-        },
-        removeEventListener(t: string, fn: (ev?: unknown) => void) {
-          docListeners.set(
-            t,
-            (docListeners.get(t) || []).filter((f) => f !== fn)
-          );
-        },
-      },
-      navigator: { language: "en-US" },
-      performance: { now: () => clock },
-      Date: FakeDate,
-      setTimeout: (fn: () => void, ms: number) => {
-        const id = tid++;
-        timers.push({ id, fn, ms, cleared: false });
-        return id;
-      },
-      clearTimeout: (id: number) => {
-        const t = timers.find((x) => x.id === id);
-        if (t) t.cleared = true;
-      },
-      requestAnimationFrame: (fn: () => void) => fn(),
-      ResizeObserver: class {
-        observe(): void {}
-        disconnect(): void {
-          roDisconnected = true;
-        }
-      },
-      IntersectionObserver: class {
-        observe(): void {}
-        disconnect(): void {
-          ioDisconnected = true;
-        }
-      },
-      console,
-    };
-    ctx.globalThis = ctx;
-
-    vm.runInNewContext(m[1], ctx);
+    });
     await new Promise((r) => setImmediate(r));
     await new Promise((r) => setImmediate(r));
 
@@ -875,7 +868,7 @@ describe("Clam Guard Panel: Adaptive Polling, Brightness Coalescing, Fan Ownersh
 
     // 1. Background poll unchanged:true -> 0 DOM churn
     docHidden = true;
-    for (const fn of docListeners.get("visibilitychange") || []) fn();
+    docHub.emit("visibilitychange");
     const bgTimer1 = [...timers].reverse().find((t) => !t.cleared && t.ms >= BG_POLL_INTERVAL_FAST_MS);
     assert.ok(bgTimer1, "expected background poll timer when hidden");
     bgTimer1.cleared = true;
@@ -987,7 +980,7 @@ describe("Clam Guard Panel: Adaptive Polling, Brightness Coalescing, Fan Ownersh
     assert.equal(byId.get("fb-t")!.textContent, "✓ Reconnected");
 
     // 5. onhostcontextchanged with containerDimensions triggers immediate fresh refresh
-    clock += 1000;
+    advanceClock(1000);
     const prevCount = rpcCalls.length;
     emitWin("message", {
       source: fakeParent,
@@ -1273,79 +1266,14 @@ describe("Clam Guard Panel: Adaptive Polling, Brightness Coalescing, Fan Ownersh
       initResponder: (n: number, msg: { id?: unknown }) => unknown;
       bootOverride: PanelSnapshot | null;
     }) => {
-      const byId = new Map<string, FakeElement>();
-      const mkEl = (id = "", attrs: Record<string, string> = {}): FakeElement => {
-        const attrMap = new Map(Object.entries(attrs));
-        let textVal = "";
-        const listeners = new Map<string, Array<(ev?: unknown) => void>>();
-        const el: FakeElement = {
-          id,
-          disabled: false,
-          hidden: false,
-          tabIndex: 0,
-          className: "",
-          title: "",
-          style: { setProperty() {}, backgroundColor: "", colorScheme: "", width: "" },
-          lastElementChild: null,
-          get textContent(): string {
-            return textVal;
-          },
-          set textContent(v: string) {
-            textVal = String(v);
-          },
-          setAttribute(k, v) {
-            attrMap.set(k, String(v));
-          },
-          getAttribute(k) {
-            return attrMap.has(k) ? attrMap.get(k)! : null;
-          },
-          removeAttribute(k) {
-            attrMap.delete(k);
-          },
-          appendChild(c) {
-            return c;
-          },
-          replaceChildren() {},
-          addEventListener(t, fn) {
-            if (!listeners.has(t)) listeners.set(t, []);
-            listeners.get(t)!.push(fn);
-          },
-          removeEventListener(t, fn) {
-            listeners.set(
-              t,
-              (listeners.get(t) || []).filter((f) => f !== fn)
-            );
-          },
-          dispatch(t, ev) {
-            for (const fn of listeners.get(t) || []) fn(ev);
-          },
-          querySelector: () => null,
-          querySelectorAll: () => [],
-          getBoundingClientRect: () => ({ width: 380, height: 600, left: 0 }),
-        };
-        if (id) byId.set(id, el);
-        return el;
-      };
-      const appRoot = mkEl("app");
-      for (const id of [
-        "boot-shell", "shell", "emp", "emp-msg", "emp-btn", "swp", "hd", "fb", "fb-p", "fb-d", "fb-t", "fb-r",
-        "auto-chip", "auto-lbl", "lang-grp", "refresh-btn", "bnr", "bnr-t", "bnr-act", "bnr-x",
-        "k0", "h-lid-d", "h-lid", "h-lid-s", "k1", "h-scr-d", "h-scr", "k2", "h-thm-d", "h-thm", "h-fan-s", "k5", "h-grd",
-        "k4", "bt", "bv", "bright-track", "prs-grp", "bc", "gs", "ga-lbl", "guard-btn", "las-btn", "las-lbl", "lock-btn", "k6",
-        "k7", "mb", "mode-rail", "k8", "ar", "ar-lbl", "jd", "sv", "ji", "fan-card", "k9", "fan-kpis", "fan-c1", "fk1", "fk1v", "fan-c2", "fk2", "fk2v", "fcap",
-        "diag-tray", "kb", "tp", "kc", "dmu", "dmt", "dmf", "dc", "kd", "dld", "dsp", "ds", "dlm", "ke", "ac-grp", "de", "dh", "dhi", "ht", "ft",
-      ]) {
-        mkEl(id);
-      }
+      const { byId, appRoot, makeDoc } = createFakeDom(FULL_PANEL_IDS);
       byId.get("bnr-act")!.setAttribute("data-a", "bnr-retry");
       byId.get("lock-btn")!.setAttribute("data-a", "lock");
       byId.get("guard-btn")!.setAttribute("data-a", "guard");
       byId.get("auto-chip")!.lastElementChild = byId.get("auto-lbl")!;
 
-      const winListeners = new Map<string, Array<(ev?: unknown) => void>>();
-      const emitWin = (type: string, ev: unknown): void => {
-        for (const fn of winListeners.get(type) || []) fn(ev);
-      };
+      const winHub = createEventHub();
+      const emitWin = winHub.emit;
       const calls: string[] = [];
       let initCount = 0;
       const fakeParent = {
@@ -1377,86 +1305,13 @@ describe("Clam Guard Panel: Adaptive Polling, Brightness Coalescing, Fan Ownersh
           }
         },
       };
-      const ctx: Record<string, unknown> = {
-        window: {
-          parent: fakeParent,
-          innerWidth: 400,
-          __MAC_CLAMSHELL_BOOT__: bootOverride,
-          addEventListener(t: string, fn: (ev?: unknown) => void) {
-            if (!winListeners.has(t)) winListeners.set(t, []);
-            winListeners.get(t)!.push(fn);
-          },
-          removeEventListener(t: string, fn: (ev?: unknown) => void) {
-            winListeners.set(
-              t,
-              (winListeners.get(t) || []).filter((f) => f !== fn)
-            );
-          },
-        },
-        document: {
-          documentElement: mkEl("__html"),
-          body: mkEl("__body"),
-          hidden: false,
-          getElementById: (id: string) => byId.get(id) || null,
-          querySelector: () => null,
-          createElement: (tag: string) => mkEl("", { _tag: tag }),
-          createTextNode: (t: unknown) => ({ textContent: String(t) }),
-          addEventListener() {},
-          removeEventListener() {},
-        },
-        navigator: { language: "en-US" },
-        performance: { now: () => 1000 },
-        Date,
-        setTimeout: () => 1,
-        clearTimeout() {},
-        requestAnimationFrame: (fn: () => void) => fn(),
-        console,
-      };
-      ctx.globalThis = ctx;
-      vm.runInNewContext(m[1], ctx);
+      runVmPanel(m[1], { parent: fakeParent, boot: bootOverride, doc: makeDoc(), winHub });
       await new Promise((r) => setImmediate(r));
       await new Promise((r) => setImmediate(r));
       return { byId, appRoot, calls, getInitCount: () => initCount };
     };
 
-    const boot: PanelSnapshot = {
-      timestamp: "2026-01-01T00:00:00Z",
-      locale: "en",
-      lidState: "open",
-      powerSource: "ac",
-      batteryPct: 90,
-      thermalState: "ok",
-      thermalPressure: "nominal",
-      cpuTopology: { total: 8, performanceCores: 4, efficiencyCores: 4 },
-      host: {
-        hostname: "mbp",
-        chip: "Apple M3",
-        macosVersion: "15.4",
-        uptimeSeconds: 600,
-        loadAvg: [1, 1, 1],
-        memory: { usedGb: 8, totalGb: 16, compressedGb: 1, usedPct: 50 },
-      },
-      settings: {
-        modeOverride: "auto",
-        maxJobsOverride: 0,
-        guardEnabled: true,
-        acClosedProfile: "utility",
-        bgPollIntervalSec: 6,
-      },
-      policy: { profile: "normal", modeSource: "auto", maxJobs: 8, niceLevel: 0 },
-      display: { available: true, percent: 60, savedPercent: 60, asleep: false },
-      fan: {
-        status: "fanless",
-        fans: [],
-        smcMode: "none",
-        controller: "System (macOS)",
-        externalManagers: [],
-        ownershipMode: "observer",
-        readOnly: true,
-      },
-      guardStatus: "armed",
-      hash: "h1",
-    };
+    const boot = makeTestBoot();
 
     // Part A: Initial handshake fails (bad protocolVersion), Retry re-runs ui/initialize and recovers!
     const retryRun = await runPanelHarness({
@@ -1530,77 +1385,16 @@ describe("Clam Guard Panel: Adaptive Polling, Brightness Coalescing, Fan Ownersh
     assert.deepEqual(blankRetry.calls, ["clamshell_refresh"]);
 
     // Part D: Skeleton-only mount() test (catches #id.class parsing in nd() without pre-seeded byId)
-    const skelById = new Map<string, FakeElement>();
-    const mkSkel = (id = "", cls = ""): FakeElement => {
-      const attrMap = new Map<string, string>();
-      const kids: FakeElement[] = [];
-      let textVal = "";
-      const el: FakeElement = {
-        id,
-        disabled: false,
-        hidden: false,
-        tabIndex: 0,
-        className: cls,
-        title: "",
-        style: { setProperty() {}, backgroundColor: "", colorScheme: "", width: "" },
-        lastElementChild: null,
-        get textContent() { return textVal; },
-        set textContent(v: string) { textVal = String(v); },
-        setAttribute(k, v) { attrMap.set(k, String(v)); },
-        getAttribute(k) { return attrMap.get(k) ?? null; },
-        removeAttribute(k) { attrMap.delete(k); },
-        appendChild(c) {
-          const fe = c as FakeElement;
-          if (fe?.id) skelById.set(fe.id, fe);
-          kids.push(fe);
-          return c;
-        },
-        replaceChildren() {},
-        addEventListener() {},
-        removeEventListener() {},
-        dispatch() {},
-        querySelector: () => null,
-        querySelectorAll: () => [],
-        getBoundingClientRect: () => ({ width: 390, height: 600, left: 0 }),
-      };
-      (el as FakeElement & { insertBefore?: (n: unknown) => unknown }).insertBefore = (n: unknown) => el.appendChild(n);
-      if (id) skelById.set(id, el);
-      return el;
-    };
-    for (const id of ["app", "boot-shell", "shell", "bnr", "cfg-drawer", "hero-c", "c1", "c2", "c2f", "sleep-btn", "lock-btn", "guard-card", "fan-card", "diag-tray", "cfm-ov", "emp"]) mkSkel(id);
-    const skelCtx: Record<string, unknown> = {
-      window: { parent: { postMessage() {} }, addEventListener() {}, removeEventListener() {}, __MAC_CLAMSHELL_BOOT__: boot },
-      document: {
-        documentElement: mkSkel("__html"),
-        body: mkSkel("__body"),
-        hidden: false,
-        getElementById: (id: string) => skelById.get(id) || null,
-        querySelector: () => null,
-        createElement: (tag: string) => {
-          const e = mkSkel("", tag);
-          return new Proxy(e, {
-            set(target, prop, value) {
-              Reflect.set(target, prop, value);
-              if (prop === "id" && typeof value === "string" && value) skelById.set(value, target);
-              return true;
-            },
-          });
-        },
-        createElementNS: () => mkSkel(),
-        createTextNode: (t: unknown) => ({ textContent: String(t) }),
-        addEventListener() {},
-        removeEventListener() {},
-      },
-      navigator: { language: "zh-CN" },
-      performance: { now: () => 1000 },
-      Date,
-      setTimeout: () => 1,
-      clearTimeout() {},
-      requestAnimationFrame: () => 1,
-      console,
-    };
-    skelCtx.globalThis = skelCtx;
-    vm.runInNewContext(m[1], skelCtx);
+    const { byId: skelById, makeDoc: makeSkelDoc } = createFakeDom(
+      ["boot-shell", "shell", "bnr", "cfg-drawer", "hero-c", "c1", "c2", "c2f", "sleep-btn", "lock-btn", "guard-card", "fan-card", "diag-tray", "cfm-ov", "emp"],
+      true
+    );
+    runVmPanel(m[1], {
+      parent: { postMessage() {} },
+      boot,
+      doc: makeSkelDoc(),
+      extra: { navigator: { language: "zh-CN" }, requestAnimationFrame: () => 1 },
+    });
     for (const mustExist of ["h-lid", "h-scr", "prs-grp", "mode-rail", "ac-grp", "tc-grp", "cr", "th", "cl", "pl", "bg", "bt", "las-btn", "ks", "k6"]) {
       assert.ok(skelById.has(mustExist), `mount() must register exact id="${mustExist}" without class suffix pollution`);
       assert.ok(!mustExist.includes("."), `invalid id ${mustExist}`);
@@ -1792,23 +1586,9 @@ describe("Clam Guard Panel: Adaptive Polling, Brightness Coalescing, Fan Ownersh
     await assert.rejects(() => topLevelApp.connect(), /parent/i);
 
     // 2. Handshake retry + connEpoch fencing + bridge-level hasServerTools() check + progressToken scoping
-    const listeners = new Map<string, Array<(ev: BridgeMessageEvent) => void>>();
-    const mkWin = (parent: BridgeTargetWindow): BridgeWindow => ({
-      parent,
-      addEventListener(t, fn) {
-        if (!listeners.has(t)) listeners.set(t, []);
-        listeners.get(t)!.push(fn);
-      },
-      removeEventListener(t, fn) {
-        listeners.set(
-          t,
-          (listeners.get(t) || []).filter((f) => f !== fn)
-        );
-      },
-    });
-    const emit = (ev: BridgeMessageEvent): void => {
-      for (const fn of listeners.get("message") || []) fn(ev);
-    };
+    const hub = createEventHub<BridgeMessageEvent>();
+    const mkWin = (parent: BridgeTargetWindow): BridgeWindow => ({ parent, addEventListener: hub.addEventListener, removeEventListener: hub.removeEventListener });
+    const emit = (ev: BridgeMessageEvent): void => hub.emit("message", ev);
 
     let initAttempt = 0;
     const parent: BridgeTargetWindow = {
@@ -1832,86 +1612,38 @@ describe("Clam Guard Panel: Adaptive Polling, Brightness Coalescing, Fan Ownersh
         }
       },
     };
-    const appNoTools = App(
-      { name: "Test", version: "1.4.0" },
-      {},
-      { window: mkWin(parent), document: null }
-    );
+    const appNoTools = App({ name: "Test", version: "1.4.0" }, {}, { window: mkWin(parent), document: null });
     await appNoTools.connect({ retries: 1, retryDelayMs: 5 });
     assert.equal(initAttempt, 2);
     assert.equal(appNoTools.hasServerTools(), false);
-    await assert.rejects(
-      () => appNoTools.callServerTool({ name: "clamshell_refresh", arguments: {} }),
-      /serverTools/i
-    );
+    await assert.rejects(() => appNoTools.callServerTool({ name: "clamshell_refresh", arguments: {} }), /serverTools/i);
     appNoTools.close();
 
     // 3. connEpoch fencing: closing mid-connect rejects with Closed and ignores late reply
     let lateInitId: unknown = null;
-    const slowParent: BridgeTargetWindow = {
-      postMessage(rawMsg) {
-        const msg = rawMsg as { id?: unknown; method?: string };
-        if (msg.method === "ui/initialize") lateInitId = msg.id;
-      },
-    };
-    const fenced = App(
-      { name: "Test", version: "1.4.0" },
-      {},
-      { window: mkWin(slowParent), document: null }
-    );
+    const slowParent: BridgeTargetWindow = { postMessage(rawMsg) { const msg = rawMsg as { id?: unknown; method?: string }; if (msg.method === "ui/initialize") lateInitId = msg.id; } };
+    const fenced = App({ name: "Test", version: "1.4.0" }, {}, { window: mkWin(slowParent), document: null });
     const pendingConn = fenced.connect({ retries: 0, timeoutMs: 5_000 });
     fenced.close();
     await assert.rejects(() => pendingConn, /Closed/);
-    emit({
-      source: slowParent,
-      data: {
-        jsonrpc: "2.0",
-        id: lateInitId,
-        result: { protocolVersion: "2026-01-26", hostCapabilities: { serverTools: {} }, hostContext: {} },
-      },
-    });
+    emit({ source: slowParent, data: { jsonrpc: "2.0", id: lateInitId, result: { protocolVersion: "2026-01-26", hostCapabilities: { serverTools: {} }, hostContext: {} } } });
     assert.equal(fenced.isConnected(), false);
 
     // 4. progressToken scoping + maxTimeoutMs hard cap
     const progParent: BridgeTargetWindow = {
       postMessage(rawMsg) {
         const msg = rawMsg as { id?: unknown; method?: string };
-        if (msg.method === "ui/initialize") {
-          setImmediate(() =>
-            emit({
-              source: progParent,
-              data: {
-                jsonrpc: "2.0",
-                id: msg.id,
-                result: { protocolVersion: "2026-01-26", hostCapabilities: { serverTools: {} }, hostContext: {} },
-              },
-            })
-          );
-        }
+        if (msg.method === "ui/initialize") setImmediate(() => emit({ source: progParent, data: { jsonrpc: "2.0", id: msg.id, result: { protocolVersion: "2026-01-26", hostCapabilities: { serverTools: {} }, hostContext: {} } } }));
       },
     };
-    const progApp = App(
-      { name: "Test", version: "1.4.0" },
-      {},
-      { window: mkWin(progParent), document: null }
-    );
+    const progApp = App({ name: "Test", version: "1.4.0" }, {}, { window: mkWin(progParent), document: null });
     await progApp.connect();
     const p1 = progApp.request("tools/call", { _meta: { progressToken: "tok-a" } }, { timeoutMs: 40, maxTimeoutMs: 75 });
     const p2 = progApp.request("tools/call", { _meta: { progressToken: "tok-b" } }, { timeoutMs: 30, maxTimeoutMs: 120 });
     // Send progress only for tok-a: tok-b must still expire near 30ms, and tok-a must still hit maxTimeoutMs cap!
-    const interval = setInterval(() => {
-      emit({
-        source: progParent,
-        data: { jsonrpc: "2.0", method: "notifications/progress", params: { progressToken: "tok-a", progress: 1 } },
-      });
-    }, 15);
-    try {
-      await assert.rejects(() => p2, /Timeout/);
-      await assert.rejects(() => p1, /Timeout/);
-    } finally {
-      clearInterval(interval);
-      progApp.close();
-    }
+    const interval = setInterval(() => emit({ source: progParent, data: { jsonrpc: "2.0", method: "notifications/progress", params: { progressToken: "tok-a", progress: 1 } } }), 15);
+    try { await assert.rejects(() => p2, /Timeout/); await assert.rejects(() => p1, /Timeout/); }
+    finally { clearInterval(interval); progApp.close(); }
   });
 
   it("supports weak-net RTT scaling, 0ms localStorage SWR hydration, fresh-boot coalescing, document.hidden pause, and pollSeq out-of-order drop", async () => {
@@ -1922,30 +1654,7 @@ describe("Clam Guard Panel: Adaptive Polling, Brightness Coalescing, Fan Ownersh
     const m = html.match(/<script(?:\s+type="module")?>([\s\S]+)<\/script>/);
     assert.ok(m);
 
-    const baseBoot: PanelSnapshot = {
-      timestamp: "2026-01-01T00:00:00Z",
-      locale: "en",
-      lidState: "open",
-      powerSource: "ac",
-      batteryPct: 90,
-      thermalState: "ok",
-      thermalPressure: "nominal",
-      cpuTopology: { total: 8, performanceCores: 4, efficiencyCores: 4 },
-      host: {
-        hostname: "mbp",
-        chip: "Apple M3",
-        macosVersion: "15.4",
-        uptimeSeconds: 600,
-        loadAvg: [1, 1, 1],
-        memory: { usedGb: 8, totalGb: 16, compressedGb: 1, usedPct: 50 },
-      },
-      settings: { modeOverride: "auto", maxJobsOverride: 0, guardEnabled: true, acClosedProfile: "utility" },
-      policy: { profile: "normal", autoProfile: "normal", modeSource: "auto", maxJobs: 8, niceLevel: 0 },
-      display: { available: true, percent: 60, savedPercent: 60, asleep: false },
-      fan: { status: "fanless", fans: [], smcMode: "none", controller: "System (macOS)", ownershipMode: "observer", readOnly: true },
-      guardStatus: "armed",
-      hash: "h-boot",
-    };
+    const baseBoot = makeTestBoot({ hash: "h-boot", settings: { modeOverride: "auto", maxJobsOverride: 0, guardEnabled: true, acClosedProfile: "utility" } });
 
     const runWeakNetHarness = async ({
       bootOverride,
@@ -1956,67 +1665,7 @@ describe("Clam Guard Panel: Adaptive Polling, Brightness Coalescing, Fan Ownersh
       initialStorage?: Record<string, string>;
       clockStart?: number;
     }) => {
-      const byId = new Map<string, FakeElement>();
-      const mkEl = (id = "", attrs: Record<string, string> = {}): FakeElement => {
-        const attrMap = new Map(Object.entries(attrs));
-        let textVal = "";
-        const listeners = new Map<string, Array<(ev?: unknown) => void>>();
-        const el: FakeElement = {
-          id,
-          disabled: false,
-          hidden: false,
-          tabIndex: 0,
-          className: "",
-          title: "",
-          style: { setProperty() {}, backgroundColor: "", colorScheme: "", width: "" },
-          lastElementChild: null,
-          get textContent(): string {
-            return textVal;
-          },
-          set textContent(v: string) {
-            textVal = String(v);
-          },
-          setAttribute(k, v) {
-            attrMap.set(k, String(v));
-          },
-          getAttribute(k) {
-            return attrMap.has(k) ? attrMap.get(k)! : null;
-          },
-          removeAttribute(k) {
-            attrMap.delete(k);
-          },
-          appendChild(c) {
-            return c;
-          },
-          replaceChildren() {},
-          addEventListener(t, fn) {
-            if (!listeners.has(t)) listeners.set(t, []);
-            listeners.get(t)!.push(fn);
-          },
-          removeEventListener(t, fn) {
-            listeners.set(t, (listeners.get(t) || []).filter((f) => f !== fn));
-          },
-          dispatch(t, ev) {
-            for (const fn of listeners.get(t) || []) fn(ev);
-          },
-          querySelector: () => null,
-          querySelectorAll: () => [],
-          getBoundingClientRect: () => ({ width: 380, height: 600, left: 0 }),
-        };
-        if (id) byId.set(id, el);
-        return el;
-      };
-      const appRoot = mkEl("app");
-      for (const id of [
-        "boot-shell", "shell", "emp", "emp-msg", "emp-btn", "swp", "hd", "fb", "fb-p", "fb-d", "fb-t", "fb-r",
-        "auto-chip", "auto-lbl", "lang-grp", "refresh-btn", "bnr", "bnr-t", "bnr-act", "bnr-x",
-        "k0", "h-lid-d", "h-lid", "h-lid-s", "k1", "h-scr-d", "h-scr", "k2", "h-thm-d", "h-thm", "h-fan-s", "k5", "h-grd",
-        "k4", "bt", "bv", "bright-track", "prs-grp", "bc", "gs", "ga-lbl", "guard-btn", "las-btn", "las-lbl", "lock-btn", "k6",
-        "k7", "mb", "mode-rail", "k8", "ar", "ar-lbl", "jd", "sv", "ji", "fan-card", "k9", "fan-kpis", "fan-c1", "fk1", "fk1v", "fan-c2", "fk2", "fk2v", "fcap",
-        "diag-tray", "kb", "tp", "kc", "dmu", "dmt", "dmf", "dc", "kd", "dld", "dsp", "ds", "dlm", "ke", "ac-grp", "de", "dh", "dhi", "ht", "ft",
-      ]) {
-        mkEl(id);
-      }
+      const { byId, mkEl, appRoot, makeDoc } = createFakeDom(FULL_PANEL_IDS);
       byId.get("guard-btn")!.setAttribute("data-a", "guard");
       byId.get("auto-chip")!.lastElementChild = byId.get("auto-lbl")!;
 
@@ -2028,13 +1677,9 @@ describe("Clam Guard Panel: Adaptive Polling, Brightness Coalescing, Fan Ownersh
       };
 
       let docHidden = false;
-      const docListeners = new Map<string, Array<(ev?: unknown) => void>>();
-      const winListeners = new Map<string, Array<(ev?: unknown) => void>>();
-      const emitWin = (type: string, ev: unknown): void => {
-        for (const fn of winListeners.get(type) || []) fn(ev);
-      };
-      const timers: Array<{ id: number; fn: () => void; ms: number; cleared: boolean }> = [];
-      let tid = 1;
+      const docHub = createEventHub();
+      const winHub = createEventHub();
+      const emitWin = winHub.emit;
       const rpcCalls: Array<{ id: unknown; name: string; arguments: Record<string, unknown> }> = [];
       const pendingCalls: Array<(payload: Record<string, unknown>) => void> = [];
       let holdRpc = false;
@@ -2083,62 +1728,14 @@ describe("Clam Guard Panel: Adaptive Polling, Brightness Coalescing, Fan Ownersh
         },
       };
 
-      let clock = clockStart;
-      class FakeDate extends Date {
-        static override now(): number {
-          return clock;
-        }
-      }
-
-      const ctx: Record<string, unknown> = {
-        window: {
-          parent: fakeParent,
-          innerWidth: 400,
-          __MAC_CLAMSHELL_BOOT__: bootOverride,
-          addEventListener(t: string, fn: (ev?: unknown) => void) {
-            if (!winListeners.has(t)) winListeners.set(t, []);
-            winListeners.get(t)!.push(fn);
-          },
-          removeEventListener(t: string, fn: (ev?: unknown) => void) {
-            winListeners.set(t, (winListeners.get(t) || []).filter((f) => f !== fn));
-          },
-        },
-        document: {
-          documentElement: mkEl("__html"),
-          body: mkEl("__body"),
-          get hidden(): boolean {
-            return docHidden;
-          },
-          getElementById: (id: string) => byId.get(id) || null,
-          querySelector: () => null,
-          createElement: (tag: string) => mkEl("", { _tag: tag }),
-          createTextNode: (t: unknown) => ({ textContent: String(t) }),
-          addEventListener(t: string, fn: (ev?: unknown) => void) {
-            if (!docListeners.has(t)) docListeners.set(t, []);
-            docListeners.get(t)!.push(fn);
-          },
-          removeEventListener(t: string, fn: (ev?: unknown) => void) {
-            docListeners.set(t, (docListeners.get(t) || []).filter((f) => f !== fn));
-          },
-        },
+      const { timers, advanceClock } = runVmPanel(m[1], {
+        parent: fakeParent,
+        boot: bootOverride,
+        doc: makeDoc({ isHidden: () => docHidden, listeners: docHub }),
+        winHub,
+        clockStart,
         localStorage: localStorageMock,
-        navigator: { language: "en-US" },
-        performance: { now: () => clock },
-        Date: FakeDate,
-        setTimeout: (fn: () => void, ms: number) => {
-          const id = tid++;
-          timers.push({ id, fn, ms, cleared: false });
-          return id;
-        },
-        clearTimeout: (id: number) => {
-          const t = timers.find((x) => x.id === id);
-          if (t) t.cleared = true;
-        },
-        requestAnimationFrame: (fn: () => void) => fn(),
-        console,
-      };
-      ctx.globalThis = ctx;
-      vm.runInNewContext(m[1], ctx);
+      });
 
       return {
         byId,
@@ -2153,11 +1750,9 @@ describe("Clam Guard Panel: Adaptive Polling, Brightness Coalescing, Fan Ownersh
         },
         setHidden: (v: boolean) => {
           docHidden = v;
-          for (const fn of docListeners.get("visibilitychange") || []) fn();
+          docHub.emit("visibilitychange");
         },
-        advanceClock: (ms: number) => {
-          clock += ms;
-        },
+        advanceClock,
       };
     };
 
@@ -2274,5 +1869,72 @@ describe("Clam Guard Panel: Adaptive Polling, Brightness Coalescing, Fan Ownersh
     assert.ok(mobileLine, "styles.css must define @media(max-width:520px)");
     assert.match(mobileLine, /\.guard-cap>#tc-grp\{[^}]*height:auto/);
     assert.match(mobileLine, /\.guard-cap\s+\[role=radio\]\{[^}]*min-height:34px/);
+  });
+
+  it("mountMacView embedded mode omits standalone chrome, routes logical tools + confirmAction, and cleans up on destroy", async () => {
+    const { refs, mkEl, makeDoc } = createFakeDom();
+    const root = mkEl("root");
+    const fakeDoc = makeDoc({ forbidGetById: true }) as unknown as Document;
+
+    const toolCalls: Array<{ tool: string; args: Record<string, unknown> }> = [];
+    const confirms: string[] = [];
+    const flashes: string[] = [];
+    let refreshes = 0;
+
+    const baseSnap = makeTestBoot({
+      thermalState: "nominal",
+      screenLocked: false,
+      displayAsleep: false,
+      host: { hostname: "mac", chip: "M3", macosVersion: "15.0", uptimeSeconds: 120, memory: { usedGb: 8, totalGb: 32, usedPct: 25 } },
+      cpuTopology: { total: 8 },
+      settings: { modeOverride: "auto", guardEnabled: true, lockAutoSleep: true, thermalBrightCapPct: 50, acClosedProfile: "utility" },
+      policy: { profile: "normal", modeSource: "auto", maxJobs: 8 },
+      fan: { status: "ok", fans: [{ rpm: 1800 }, { rpm: 1850 }], controller: "System (macOS)" },
+    });
+
+    const handle = mountMacView(root as unknown as HTMLElement, {
+      doc: fakeDoc,
+      embedded: true,
+      initialLang: "en",
+      callTool: async (tool, args) => {
+        toolCalls.push({ tool, args });
+        if (tool === "lock_screen") {
+          return { ok: true, structuredContent: { ...baseSnap, verified: false, submitted: true } };
+        }
+        return { ok: true, structuredContent: { ...baseSnap, settings: { ...baseSnap.settings, ...args } } };
+      },
+      confirmAction: async (req) => {
+        confirms.push(req.key);
+        return true;
+      },
+      notifyFlash: (msg) => flashes.push(msg),
+      requestRefresh: async () => { refreshes += 1; },
+    });
+
+    handle.update({ canCallTools: true, lang: "en", snapshot: baseSnap });
+    assert.equal(refs.has("auto-chip"), false, "embedded mode omits standalone auto-chip");
+    assert.equal(refs.has("lang-grp"), false, "embedded mode omits standalone lang-grp");
+    assert.equal(refs.has("cfg-drawer"), false, "embedded mode omits standalone cfg-drawer");
+    assert.equal(refs.get("h-lid")?.textContent, "Open");
+
+    // Clicking lock button routes through host.confirmAction("mac_lock") and shows unverified submitted banner
+    refs.get("lock-btn")!.dispatchClick();
+    await new Promise((r) => setTimeout(r, 0));
+    await new Promise((r) => setTimeout(r, 0));
+    assert.deepEqual(confirms, ["mac_lock"]);
+    assert.equal(toolCalls.some((c) => c.tool === "lock_screen"), true);
+    assert.equal(refs.get("lock-bnr")?.hidden, false);
+    assert.equal(refs.get("lock-bnr-t")?.textContent, I18N.en.s5);
+    assert.ok(refreshes >= 1);
+    assert.ok(flashes.length >= 1);
+
+    // Switching to zh-CN updates UI labels & lock banner instantaneously
+    handle.update({ canCallTools: true, lang: "zh-CN", snapshot: { ...baseSnap, lidState: "closed", display: { available: true, percent: 0, savedPercent: 60, asleep: true } } });
+    assert.equal(refs.get("h-lid")?.textContent, I18N.zh.r4);
+    assert.equal(refs.get("lock-bnr-t")?.textContent, I18N.zh.s5);
+    assert.equal(refs.get("bv")?.className.includes("b-muted"), true);
+
+    handle.destroy();
+    assert.equal(root.children.length, 0);
   });
 });
