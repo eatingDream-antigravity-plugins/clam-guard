@@ -2,6 +2,13 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.6.8](https://github.com/eatingDream-antigravity-plugins/clam-guard/compare/v1.6.7...v1.6.8) (2026-11-30)
+
+
+### Bug Fixes
+
+* **kit:** sync agy-mcp-kit v0.4.7 inline auto-resize ([#54](https://github.com/eatingDream-antigravity-plugins/clam-guard/issues/54)) ([93ae54d](https://github.com/eatingDream-antigravity-plugins/clam-guard/commit/93ae54de498a0208fff0d19983523b65e8917edc))
+
 ## [1.6.7](https://github.com/eatingDream-antigravity-plugins/clam-guard/compare/v1.6.6...v1.6.7) (2026-11-30)
 
 
