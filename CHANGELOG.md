@@ -2,6 +2,13 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.7.0](https://github.com/eatingDream-antigravity-plugins/clam-guard/compare/v1.6.9...v1.7.0) (2026-11-30)
+
+
+### Features
+
+* **panel:** extract shared mountMacView for Agy Deck embedding ([#59](https://github.com/eatingDream-antigravity-plugins/clam-guard/issues/59)) ([8e36d7b](https://github.com/eatingDream-antigravity-plugins/clam-guard/commit/8e36d7bd22caafd2ca9c487d38c11d17e3c480ff))
+
 ## [1.6.9](https://github.com/eatingDream-antigravity-plugins/clam-guard/compare/v1.6.8...v1.6.9) (2026-11-30)
 
 
