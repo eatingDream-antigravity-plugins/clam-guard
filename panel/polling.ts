@@ -39,6 +39,7 @@ export interface PollerMetrics {
 }
 export interface AdaptivePollerOptions<TRes extends PollerFetchResult = PollerFetchResult, TTimer = ReturnType<typeof setTimeout>> {
   fetcher: (opts: { force: boolean; reason: string }) => Promise<TRes | null>;
+  rpcGate?: HostRpcGate;
   defaultEnabled?: boolean; pauseWhenHidden?: boolean; isHidden?: () => boolean;
   shouldSkipBackgroundPoll?: () => boolean; onMetrics?: (metrics: PollerMetrics) => void;
   now?: () => number; perfNow?: () => number;
@@ -59,7 +60,7 @@ export interface AdaptivePoller<TRes extends PollerFetchResult = PollerFetchResu
 }
 
 export function createAdaptivePoller<TRes extends PollerFetchResult = PollerFetchResult, TTimer = ReturnType<typeof setTimeout>>({
-  fetcher, defaultEnabled = true, pauseWhenHidden = false,
+  fetcher, rpcGate, defaultEnabled = true, pauseWhenHidden = false,
   isHidden = () => typeof document < "u" && !!document.hidden,
   shouldSkipBackgroundPoll = () => false, onMetrics = NOOP,
   now = () => Date.now(), perfNow = () => (typeof performance < "u" ? performance.now() : Date.now()),
@@ -67,7 +68,7 @@ export function createAdaptivePoller<TRes extends PollerFetchResult = PollerFetc
   clearTimer = (i) => clearTimeout(i as never),
   revealThrottleMs = REVEAL_THROTTLE_MS,
 }: AdaptivePollerOptions<TRes, TTimer>): AdaptivePoller<TRes> {
-  let en = !!defaultEnabled, dead = false, inF: Promise<TRes | null> | null = null, qd = false, tid: TTimer | null = null;
+  let en = !!defaultEnabled, dead = false, inF: Promise<TRes | null> | null = null, started = false, pendF = false, qd = false, tid: TTimer | null = null;
   let lt: number | null = null, ls: number | null = null, ln: number | null = null, ew: number | null = null;
   let err = 0, fgO = 0, bgO = 0, bgP = !!pauseWhenHidden, bg = !!isHidden(), ms = computeAdaptiveIntervalMs({ hidden: bg }), okT = 0, frT = -Infinity, uh = 0;
 
@@ -98,18 +99,20 @@ export function createAdaptivePoller<TRes extends PollerFetchResult = PollerFetc
   function trigger({ force = false, reason = "manual" }: { force?: boolean; reason?: string } = {}): Promise<TRes | null> {
     if (dead) return RN();
     if (reason === "poll" && (!en || bp())) { emit(); return RN(); }
-    if (inF) { if (force) qd = true; return inF; }
+    if (inF) { if (force) started ? (qd = true) : (pendF = true); return inF; }
     cancel();
-    const t0 = perfNow();
+    pendF = !!force; started = false;
     inF = (async (): Promise<TRes | null> => {
+      let t0 = perfNow();
       try {
-        const r = await fetcher({ force: !!force, reason });
+        const exec = (): Promise<TRes | null> => { started = true; t0 = perfNow(); return fetcher({ force: pendF, reason }); };
+        const r = await (rpcGate ? rpcGate.runPoll(exec) : exec());
         err = 0; okT = now(); if (r?.unchanged) uh++;
         smp(perfNow() - t0, r?.serverMs);
         return r;
       } catch (e) { err++; rec(); throw e; }
       finally {
-        inF = null; rec(); emit();
+        inF = null; started = false; rec(); emit();
         if (!dead) qd ? ((qd = false), void trigger({ force: true, reason: "queued" }).catch(NOOP)) : en && sched();
       }
     })();
@@ -185,4 +188,24 @@ export function attachRevealRefresh({
     [target, "pointerenter", () => (!poller?.isStale || poller.isStale(stalePointerMs)) && onReveal?.("pointerenter"), { passive: true }],
   ] as const) if (o?.[K_ON]) { o[K_ON](ev, fn, op); offs.push(() => o[K_OFF]?.(ev, fn)); }
   return (): void => { while (offs.length) try { offs.pop()?.(); } catch {} };
+}
+
+export interface HostRpcGate {
+  runAction<T>(fn: () => Promise<T>): Promise<T>;
+  runPoll<T>(fn: () => Promise<T>): Promise<T>;
+  isBusy(): boolean;
+  inFlightCount(): number;
+}
+
+export function createHostRpcGate(): HostRpcGate {
+  let b = false, n = 0;
+  const aq: Array<() => void> = [], pq: Array<() => void> = [];
+  const run = async <T>(act: boolean, fn: () => Promise<T>): Promise<T> => {
+    if (b) await new Promise<void>((r) => (act ? aq : pq).push(r));
+    else b = true;
+    n++;
+    try { return await fn(); }
+    finally { n--; const nx = aq.shift() ?? pq.shift(); nx ? nx() : (b = false); }
+  };
+  return { runAction: (fn) => run(true, fn), runPoll: (fn) => run(false, fn), isBusy: () => b, inFlightCount: () => n };
 }

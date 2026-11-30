@@ -1,7 +1,7 @@
 // Standalone Clam Guard panel wrapper owning BridgeApp, localStorage SWR, and adaptive polling.
 import { App } from "./kit/bridge.ts";
 import type { HostContext, ThemePreference, ToolCallResult } from "./kit/bridge.ts";
-import { attachRevealRefresh, createAdaptivePoller } from "./polling.ts";
+import { attachRevealRefresh, createAdaptivePoller, createHostRpcGate } from "./polling.ts";
 import { resolvePanelLang } from "./model.ts";
 import type { PanelLang, PanelSnapshot, SettingsState } from "./model.ts";
 import { mountMacView } from "./mac-view.ts";
@@ -63,12 +63,16 @@ const TOOL_MAP = {
 const app = App({ name: "Clam Guard", version: doc.querySelector?.('meta[name="app-version"]')?.getAttribute("content") || "1.6.9" }, {});
 app.setThemePreference?.(initTheme);
 
+const rpcGate = createHostRpcGate();
+const callActionRpc = <T = ToolCallResult>(name: string, args: Record<string, unknown>): Promise<T> =>
+  rpcGate.runAction(() => app.callServerTool<T>({ name, arguments: args }));
 let canT = false, autoW = true, fails = 0, obsHT: "light" | "dark" | null = null, savedHT = initSavedHT;
 
 const poller = createAdaptivePoller<PanelSnapshot>({
+  rpcGate,
   defaultEnabled: false,
   pauseWhenHidden: true,
-  shouldSkipBackgroundPoll: () => !canT || view.isBusy(),
+  shouldSkipBackgroundPoll: () => !canT || rpcGate.isBusy() || view.isBusy(),
   onMetrics: (m) => view.setPollerMetrics(m),
   fetcher: async ({ force, reason }) => {
     if (!canT) return null;
@@ -115,6 +119,7 @@ const view = mountMacView(root, {
   doc,
   win: typeof window < "u" ? window : undefined,
   embedded: false,
+  rpcGate,
   callTool: async (tool, args) => {
     const res = (await app.callServerTool({ name: TOOL_MAP[tool], arguments: args })) as ToolCallResult & {
       isError?: boolean;
@@ -162,7 +167,7 @@ app.onhostthemechanged = (ht) => {
   obsHT = ht;
   if (canT && ht !== savedHT) {
     savedHT = ht;
-    void app.callServerTool({ name: "clamshell_configure", arguments: { lastHostTheme: ht } }).catch(NOOP);
+    void callActionRpc("clamshell_configure", { lastHostTheme: ht }).catch(NOOP);
   }
 };
 app.ontoolinput = () => { if (!view.getSnapshot()) view.showEmpty([undefined, "r1"]); };
@@ -175,9 +180,9 @@ app.ontoolresult = (r) => {
 };
 app.onhostcontextchanged = (ctx: HostContext) => {
   view.syncHostLocale(typeof ctx?.locale === "string" ? ctx.locale : null);
-  if (canT && (ctx?.containerDimensions || ctx?.displayMode) && !view.isBusy()) void poller.forceNow("host-context").catch(NOOP);
+  if (canT && (ctx?.containerDimensions || ctx?.displayMode) && !rpcGate.isBusy() && !view.isBusy()) void poller.forceNow("host-context").catch(NOOP);
 };
-app.onteardown = () => { detach(); poller.destroy(); view.destroy(); return {}; };
+app.onteardown = () => { canT = false; detach(); poller.destroy(); view.destroy(); return {}; };
 
 async function connectHost(manual = false): Promise<void> {
   try {
@@ -189,7 +194,7 @@ async function connectHost(manual = false): Promise<void> {
       const ip: Partial<SettingsState> = {};
       if (ht && ht !== savedHT) { savedHT = ht; ip.lastHostTheme = ht; }
       if (th.themeLocked && th.themePref !== parseTh(view.getSnapshot()?.settings?.theme)) ip.theme = th.themePref;
-      if (ip.lastHostTheme || ip.theme) void app.callServerTool({ name: "clamshell_configure", arguments: ip }).catch(NOOP);
+      if (ip.lastHostTheme || ip.theme) void callActionRpc("clamshell_configure", ip).catch(NOOP);
     }
     const ctxLoc = app.getHostContext()?.locale;
     view.syncHostLocale(typeof ctxLoc === "string" ? ctxLoc : null);

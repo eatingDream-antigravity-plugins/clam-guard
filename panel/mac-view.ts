@@ -17,7 +17,8 @@ import {
   t,
 } from "./model.ts";
 import type { BadgeKind, PanelLang, PanelSnapshot, SettingsState } from "./model.ts";
-import type { PollerMetrics } from "./polling.ts";
+import { createHostRpcGate } from "./polling.ts";
+import type { HostRpcGate, PollerMetrics } from "./polling.ts";
 
 export type ThemePreference = "system" | "light" | "dark";
 export type ErrSpec = readonly [key?: string, br?: string, raw?: string, vars?: Record<string, string | number>];
@@ -32,6 +33,7 @@ export interface MacToolResponse {
 }
 export interface MacViewHost {
   doc: Document; win?: Window & typeof globalThis; embedded: boolean; isHidden?: () => boolean;
+  rpcGate?: HostRpcGate;
   callTool: (tool: MacLogicalTool, args: Record<string, unknown>, opts?: { timeout?: number }) => Promise<MacToolResponse>;
   copyText?: (text: string, okMsg?: string) => Promise<boolean>;
   notifyFlash?: (msg: string, tone?: "ok" | "er" | "wn") => void;
@@ -88,6 +90,7 @@ export function mountMacView(root: HTMLElement, host: MacViewHost): MacViewHandl
   const docEl = doc.documentElement;
   const win = host.win ?? (typeof window === "undefined" ? undefined : window);
   const embedded = host.embedded;
+  const gate = host.rpcGate ?? createHostRpcGate();
   const refs = new Map<string, HTMLElement>();
   const regRef = (id: string, el: HTMLElement): HTMLElement => {
     if (id) refs.set(id, el);
@@ -677,11 +680,20 @@ export function mountMacView(root: HTMLElement, host: MacViewHost): MacViewHandl
   }
 
   const bCtrl = createBrightnessController<PanelSnapshot>({
-    setter: (percent) => (pollSeq++, rpc("set_brightness", { percent }).then((r) => r.structuredContent ?? r)),
+    setter: (percent) => (
+      pollSeq++,
+      gate.runAction(async () => {
+        const r = await rpc("set_brightness", { percent });
+        const sc = r.structuredContent ?? r;
+        pollSeq++;
+        if (sc?.hash) hash = sc.hash;
+        return sc;
+      })
+    ),
     onOptimistic: (p) => { optB = p; patchBright(p, canT, true); },
     onSyncChange: (s) => { bSync = s; patchFb(); },
     onCommit: (sc, target) => {
-      pollSeq++; optB = null; if (sc) applyData(sc);
+      optB = null; if (sc) applyData(sc);
       const a = sc?.brightnessAction, isT = a?.mode === "saved_target";
       patchAll(cur); setOk(isT ? "s3" : "s4", { n: isT ? a?.savedPercent ?? target : a?.percent ?? target });
     },
@@ -707,21 +719,25 @@ export function mountMacView(root: HTMLElement, host: MacViewHost): MacViewHandl
   const runAct = async (lk: 0 | 1): Promise<void> => {
     if ((lk ? locking : sleeping) || !canT) return;
     lk ? (locking = true) : (sleeping = true);
+    pollSeq++;
     patchChrome();
     try {
-      const r = await rpc(lk ? "lock_screen" : "sleep_display", {});
-      if (destroyed) return;
-      const sc = (r.structuredContent ?? r) as PanelSnapshot & { verified?: boolean };
-      const ok = lk ? sc?.verified !== false : sc?.[K_DA] === true;
-      if (lk) lockNotice = { verified: ok, key: ok ? "s6" : "s5" };
-      if (cur && ok) {
-        cur = lk ? { ...cur, screenLocked: true } : { ...cur, [K_DA]: true, [K_DISP]: cur[K_DISP] ? { ...cur[K_DISP], [K_ASL]: true, confirmedAsleep: true } : cur[K_DISP] };
-        patchAll(cur);
-      } else if (lk && cur) {
-        patchAll(cur);
-      }
-      setOk(lk ? (ok ? "s6" : "s5") : ok ? "s7" : "s8");
-      void host.requestRefresh(true);
+      await gate.runAction(async () => {
+        const r = await rpc(lk ? "lock_screen" : "sleep_display", {});
+        if (destroyed) return;
+        pollSeq++;
+        const sc = (r.structuredContent ?? r) as PanelSnapshot & { verified?: boolean };
+        const ok = lk ? sc?.verified !== false : sc?.[K_DA] === true;
+        if (lk) lockNotice = { verified: ok, key: ok ? "s6" : "s5" };
+        if (cur && ok) {
+          cur = lk ? { ...cur, screenLocked: true } : { ...cur, [K_DA]: true, [K_DISP]: cur[K_DISP] ? { ...cur[K_DISP], [K_ASL]: true, confirmedAsleep: true } : cur[K_DISP] };
+          patchAll(cur);
+        } else if (lk && cur) {
+          patchAll(cur);
+        }
+        setOk(lk ? (ok ? "s6" : "s5") : ok ? "s7" : "s8");
+      });
+      if (!destroyed) void host.requestRefresh(true);
     } catch (e) { if (!destroyed) setErr(e, lk ? "e2" : "e8", () => void runAct(lk)); }
     finally { lk ? (locking = false) : (sleeping = false); if (!destroyed) patchChrome(); }
   };
@@ -734,16 +750,18 @@ export function mountMacView(root: HTMLElement, host: MacViewHost): MacViewHandl
         const patch: Partial<SettingsState> = pend, g = gen; pend = null;
         try {
           pollSeq++;
-          const r = await rpc("configure", patch as Record<string, unknown>);
-          if (destroyed) return;
-          const sc = (r.structuredContent ?? r) as PanelSnapshot;
-          pollSeq++; conf = sc; if (sc.hash) hash = sc.hash; syncSnap(sc); host.onSaveSnapshot?.(sc);
-          const ok = g === gen && !pend;
-          cur = ok ? sc : cur?.[K_SETT] ? computeOptimisticState(sc, cur[K_SETT]) : sc;
-          if (ok) {
-            patchAll(cur); setOk("s1");
-            if (cfgO) { tx("co", `✓ ${I.s1}`); vis("co", 1); ct(cfgT); cfgT = st(() => vis("co", 0), 2200); }
-          }
+          await gate.runAction(async () => {
+            const r = await rpc("configure", patch as Record<string, unknown>);
+            if (destroyed) return;
+            const sc = (r.structuredContent ?? r) as PanelSnapshot;
+            pollSeq++; conf = sc; if (sc.hash) hash = sc.hash; syncSnap(sc); host.onSaveSnapshot?.(sc);
+            const ok = g === gen && !pend;
+            cur = ok ? sc : cur?.[K_SETT] ? computeOptimisticState(sc, cur[K_SETT]) : sc;
+            if (ok) {
+              patchAll(cur); setOk("s1");
+              if (cfgO) { tx("co", `✓ ${I.s1}`); vis("co", 1); ct(cfgT); cfgT = st(() => vis("co", 0), 2200); }
+            }
+          });
         } catch (err) {
           if (destroyed) return;
           if (pend) { pend = { ...patch, ...(pend as Partial<SettingsState>) }; continue; }
@@ -936,7 +954,7 @@ export function mountMacView(root: HTMLElement, host: MacViewHost): MacViewHandl
       }
     },
     syncFromSettings(snap: PanelSnapshot): void { syncSnap(snap); },
-    isBusy: () => syncing || bSync || drag || inF,
+    isBusy: () => syncing || bSync || sleeping || locking || drag || inF,
     nextPollSeq: () => ++pollSeq,
     curPollSeq: () => pollSeq,
     getSnapshot: () => cur,
