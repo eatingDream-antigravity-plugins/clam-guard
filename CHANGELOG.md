@@ -2,6 +2,13 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.6.7](https://github.com/eatingDream-antigravity-plugins/clam-guard/compare/v1.6.6...v1.6.7) (2026-11-30)
+
+
+### Bug Fixes
+
+* **launchagent:** poll async bootout unload convergence before failing ([#52](https://github.com/eatingDream-antigravity-plugins/clam-guard/issues/52)) ([ef714f0](https://github.com/eatingDream-antigravity-plugins/clam-guard/commit/ef714f07915ba72197d526cc7f253a6c695d4459))
+
 ## [1.6.6](https://github.com/eatingDream-antigravity-plugins/clam-guard/compare/v1.6.5...v1.6.6) (2026-11-30)
 
 
