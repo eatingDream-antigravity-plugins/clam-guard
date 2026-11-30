@@ -20,6 +20,7 @@ import {
   attachRevealRefresh,
   computeAdaptiveIntervalMs,
   createAdaptivePoller,
+  createHostRpcGate,
 } from "../polling.ts";
 import {
   BRIGHTNESS_DEBOUNCE_MS,
@@ -1031,6 +1032,7 @@ describe("Clam Guard Panel: Adaptive Polling, Brightness Coalescing, Fan Ownersh
     appRoot.dispatch("click", { target: { closest: () => byId.get("cfm-ok")! } });
     await new Promise((r) => setImmediate(r));
     await new Promise((r) => setImmediate(r));
+    await new Promise((r) => setImmediate(r));
     assert.ok(rpcCalls.some((c) => c.name === "clamshell_lock_screen"));
     assert.ok(
       rpcCalls.some(
@@ -1131,6 +1133,8 @@ describe("Clam Guard Panel: Adaptive Polling, Brightness Coalescing, Fan Ownersh
     assert.equal(byId.get("cfm-ov")!.hidden, false, "0% brightness must prompt on first trigger");
     appRoot.dispatch("click", { target: { closest: () => byId.get("cfm-no")! } });
     assert.equal(byId.get("cfm-ov")!.hidden, true);
+    await new Promise((r) => setImmediate(r));
+    await new Promise((r) => setImmediate(r));
 
     // 6d. Closed lid keeps brightness muted & disabled, while 0% awake removes b-muted & separates Display Power from Brightness
     emitWin("message", {
@@ -1683,6 +1687,8 @@ describe("Clam Guard Panel: Adaptive Polling, Brightness Coalescing, Fan Ownersh
       const rpcCalls: Array<{ id: unknown; name: string; arguments: Record<string, unknown> }> = [];
       const pendingCalls: Array<(payload: Record<string, unknown>) => void> = [];
       let holdRpc = false;
+      let inFlight = 0;
+      let maxInFlight = 0;
 
       const fakeParent = {
         postMessage(msg: { id?: unknown; method?: string; params?: { name: string; arguments: Record<string, unknown> } }): void {
@@ -1702,8 +1708,15 @@ describe("Clam Guard Panel: Adaptive Polling, Brightness Coalescing, Fan Ownersh
               })
             );
           } else if (msg.method === "tools/call" && msg.params) {
+            inFlight += 1;
+            maxInFlight = Math.max(maxInFlight, inFlight);
             rpcCalls.push({ id: msg.id, ...msg.params });
-            const respond = (sc: Record<string, unknown>) =>
+            let settled = false;
+            const respond = (sc: Record<string, unknown>) => {
+              if (!settled) {
+                settled = true;
+                inFlight -= 1;
+              }
               emitWin("message", {
                 source: fakeParent,
                 data: {
@@ -1712,6 +1725,7 @@ describe("Clam Guard Panel: Adaptive Polling, Brightness Coalescing, Fan Ownersh
                   result: { content: [{ type: "text", text: "ok" }], structuredContent: sc },
                 },
               });
+            };
             if (holdRpc) {
               pendingCalls.push(respond);
             } else {
@@ -1745,6 +1759,8 @@ describe("Clam Guard Panel: Adaptive Polling, Brightness Coalescing, Fan Ownersh
         rpcCalls,
         pendingCalls,
         storageMap,
+        getInFlight: () => inFlight,
+        getMaxInFlight: () => maxInFlight,
         setHoldRpc: (v: boolean) => {
           holdRpc = v;
         },
@@ -1816,30 +1832,21 @@ describe("Clam Guard Panel: Adaptive Polling, Brightness Coalescing, Fan Ownersh
     assert.equal(remainingPollTimers.length, 0, "document.hidden must cancel active poll timer when bgPollIntervalSec <= 0");
     assert.equal(freshRun.byId.get("ft")!.textContent, "Paused");
 
-    // Returning to visible triggers visibility refresh; simulate out-of-order stale poll reply dropped after configure
+    // Returning to visible triggers visibility refresh; user action while poll is in flight queues behind maxInFlight=1 gate AND drops stale poll reply
     freshRun.setHoldRpc(true);
     freshRun.advanceClock(1000);
     freshRun.setHidden(false);
     assert.equal(freshRun.rpcCalls.length, 1);
     assert.equal(freshRun.rpcCalls[0].name, "clamshell_refresh");
+    assert.equal(freshRun.getInFlight(), 1);
 
     const ecoBtn = freshRun.mkEl("m-eco", { "data-m": "eco" });
     freshRun.appRoot.dispatch("click", { target: { closest: () => ecoBtn } });
-    assert.equal(freshRun.rpcCalls.length, 2);
-    assert.equal(freshRun.rpcCalls[1].name, "clamshell_configure");
-
-    // Resolve newer configure (seq 2) BEFORE older refresh (seq 1)
-    freshRun.pendingCalls[1]({
-      ...freshBoot,
-      settings: { ...freshBoot.settings, modeOverride: "eco" },
-      policy: { ...freshBoot.policy, profile: "eco", modeSource: "manual", maxJobs: 2 },
-      hash: "h-eco",
-      serverMs: 2,
-    });
-    await new Promise((r) => setImmediate(r));
     assert.equal(freshRun.byId.get("mb")!.textContent, "Manual");
+    assert.equal(freshRun.rpcCalls.length, 1, "configure RPC must wait behind in-flight refresh (maxInFlight === 1)");
+    assert.equal(freshRun.getMaxInFlight(), 1);
 
-    // Now stale refresh resolves with old profile "normal" / hash "h-boot" — MUST be dropped!
+    // Stale refresh resolves first with old profile "normal" / hash "h-boot" -> MUST be dropped AND immediately dispatch queued configure!
     freshRun.pendingCalls[0]({
       ...freshBoot,
       lidState: "closed",
@@ -1849,8 +1856,234 @@ describe("Clam Guard Panel: Adaptive Polling, Brightness Coalescing, Fan Ownersh
       serverMs: 5,
     });
     await new Promise((r) => setImmediate(r));
-    assert.equal(freshRun.byId.get("h-lid")!.textContent, "Open", "stale out-of-order poll reply must be dropped");
+    assert.equal(freshRun.byId.get("h-lid")!.textContent, "Open", "stale poll reply must be dropped after queued action bumped pollSeq");
     assert.equal(freshRun.byId.get("mb")!.textContent, "Manual");
+    assert.equal(freshRun.rpcCalls.length, 2);
+    assert.equal(freshRun.rpcCalls[1].name, "clamshell_configure");
+    assert.equal(freshRun.getInFlight(), 1);
+    assert.equal(freshRun.getMaxInFlight(), 1);
+
+    // Resolve queued configure -> commits Manual Eco
+    freshRun.pendingCalls[1]({
+      ...freshBoot,
+      settings: { ...freshBoot.settings, modeOverride: "eco" },
+      policy: { ...freshBoot.policy, profile: "eco", modeSource: "manual", maxJobs: 2 },
+      hash: "h-eco",
+      serverMs: 2,
+    });
+    await new Promise((r) => setImmediate(r));
+    assert.equal(freshRun.getInFlight(), 0);
+    assert.equal(freshRun.getMaxInFlight(), 1);
+    assert.equal(freshRun.byId.get("mb")!.textContent, "Manual");
+  });
+
+  it("enforces global maxInFlight === 1 host RPC gate when user actions fire during in-flight polls and vice versa", async () => {
+    const gate = createHostRpcGate();
+    let active = 0;
+    let maxActive = 0;
+    const order: string[] = [];
+    const resolvers: Array<() => void> = [];
+    const step = (label: string, isAction: boolean): Promise<string> =>
+      (isAction ? gate.runAction : gate.runPoll)(async () => {
+        active += 1;
+        maxActive = Math.max(maxActive, active);
+        order.push(`start:${label}`);
+        assert.equal(gate.inFlightCount(), 1);
+        await new Promise<void>((r) => resolvers.push(r));
+        order.push(`end:${label}`);
+        active -= 1;
+        return label;
+      });
+
+    const pPoll1 = step("poll1", false);
+    assert.equal(gate.isBusy(), true);
+    const pPoll2 = step("poll2", false);
+    const pAct1 = step("act1", true);
+    const pAct2 = step("act2", true);
+    assert.equal(maxActive, 1);
+    assert.deepEqual(order, ["start:poll1"]);
+
+    resolvers.shift()!();
+    await pPoll1;
+    await new Promise((r) => setImmediate(r));
+    assert.equal(maxActive, 1);
+    assert.deepEqual(order, ["start:poll1", "end:poll1", "start:act1"], "priority action lane must preempt queued polls");
+
+    resolvers.shift()!();
+    await pAct1;
+    await new Promise((r) => setImmediate(r));
+    assert.equal(maxActive, 1);
+    assert.deepEqual(order, ["start:poll1", "end:poll1", "start:act1", "end:act1", "start:act2"]);
+
+    resolvers.shift()!();
+    await pAct2;
+    await new Promise((r) => setImmediate(r));
+    assert.equal(maxActive, 1);
+    assert.deepEqual(order, ["start:poll1", "end:poll1", "start:act1", "end:act1", "start:act2", "end:act2", "start:poll2"]);
+
+    resolvers.shift()!();
+    await pPoll2;
+    assert.equal(gate.isBusy(), false);
+    assert.equal(gate.inFlightCount(), 0);
+    assert.equal(maxActive, 1);
+
+    // End-to-end standalone dist/panel.html wire check over postMessage("tools/call")
+    const html = fs.readFileSync(path.join(PANEL_DIR, "dist", "panel.html"), "utf8");
+    const m = html.match(/<script(?:\s+type="module")?>([\s\S]+)<\/script>/);
+    assert.ok(m);
+
+    const { byId, mkEl, appRoot, makeDoc } = createFakeDom(FULL_PANEL_IDS);
+    byId.get("refresh-btn")!.setAttribute("data-a", "refresh");
+    byId.get("auto-chip")!.lastElementChild = byId.get("auto-lbl")!;
+
+    let docHidden = false;
+    const docHub = createEventHub();
+    const winHub = createEventHub();
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const wireCalls: Array<{ name: string; args: Record<string, unknown>; respond: (sc: Record<string, unknown>) => void }> = [];
+
+    const boot = makeTestBoot({ bootTs: 49_500, stale: false, hash: "h0" });
+    const fakeParent = {
+      postMessage(msg: { id?: unknown; method?: string; params?: { name: string; arguments: Record<string, unknown> } }): void {
+        if (msg.method === "ui/initialize") {
+          setImmediate(() =>
+            winHub.emit("message", {
+              source: fakeParent,
+              data: {
+                jsonrpc: "2.0",
+                id: msg.id,
+                result: {
+                  protocolVersion: "2026-01-26",
+                  hostCapabilities: { serverTools: {} },
+                  hostContext: { theme: "dark" },
+                },
+              },
+            })
+          );
+        } else if (msg.method === "tools/call" && msg.params) {
+          inFlight += 1;
+          maxInFlight = Math.max(maxInFlight, inFlight);
+          let done = false;
+          wireCalls.push({
+            name: msg.params.name,
+            args: msg.params.arguments,
+            respond: (sc) => {
+              if (!done) {
+                done = true;
+                inFlight -= 1;
+              }
+              winHub.emit("message", {
+                source: fakeParent,
+                data: {
+                  jsonrpc: "2.0",
+                  id: msg.id,
+                  result: { content: [{ type: "text", text: "ok" }], structuredContent: sc },
+                },
+              });
+            },
+          });
+        }
+      },
+    };
+
+    const { timers } = runVmPanel(m[1], {
+      parent: fakeParent,
+      boot,
+      doc: makeDoc({ isHidden: () => docHidden, listeners: docHub }),
+      winHub,
+      clockStart: 50_000,
+    });
+    await new Promise((r) => setImmediate(r));
+    await new Promise((r) => setImmediate(r));
+    assert.equal(wireCalls.length, 0);
+
+    // 1. Fire background poll timer -> poll RPC enters flight (inFlight === 1)
+    const pollTimer = timers.find((t) => !t.cleared && t.ms >= POLL_INTERVAL_FAST_MS);
+    assert.ok(pollTimer);
+    pollTimer.cleared = true;
+    pollTimer.fn();
+    assert.equal(wireCalls.length, 1);
+    assert.equal(wireCalls[0].name, "clamshell_refresh");
+    assert.equal(inFlight, 1);
+
+    // 2. While poll is in flight, fire brightness action + mode configure + forced refresh
+    const br80 = mkEl("b-80", { "data-br": "80" });
+    const utilBtn = mkEl("m-util", { "data-m": "utility" });
+    appRoot.dispatch("click", { target: { closest: () => br80 } });
+    appRoot.dispatch("click", { target: { closest: () => utilBtn } });
+    appRoot.dispatch("click", { target: { closest: () => byId.get("refresh-btn")! } });
+
+    assert.equal(wireCalls.length, 1, "zero concurrent callServerTool RPCs allowed while poll is in flight");
+    assert.equal(inFlight, 1);
+    assert.equal(maxInFlight, 1);
+
+    // 3. Complete in-flight poll -> user actions drain one-by-one ahead of queued forced refresh
+    wireCalls[0].respond({ unchanged: true, hash: "h0", timestamp: "2026-01-01T00:00:05Z", serverMs: 2 });
+    await new Promise((r) => setImmediate(r));
+    assert.equal(wireCalls.length, 2);
+    assert.equal(wireCalls[1].name, "clamshell_set_brightness");
+    assert.equal(inFlight, 1);
+    assert.equal(maxInFlight, 1);
+
+    wireCalls[1].respond({ ...boot, display: { ...boot.display, percent: 80, savedPercent: 80 }, hash: "h1", serverMs: 1 });
+    await new Promise((r) => setImmediate(r));
+    assert.equal(wireCalls.length, 3);
+    assert.equal(wireCalls[2].name, "clamshell_configure");
+    assert.equal(inFlight, 1);
+    assert.equal(maxInFlight, 1);
+
+    wireCalls[2].respond({
+      ...boot,
+      settings: { ...boot.settings, modeOverride: "utility" },
+      policy: { ...boot.policy, profile: "utility", modeSource: "manual", maxJobs: 4 },
+      hash: "h2",
+      serverMs: 1,
+    });
+    await new Promise((r) => setImmediate(r));
+    assert.equal(wireCalls.length, 4);
+    assert.equal(wireCalls[3].name, "clamshell_refresh");
+    assert.equal(wireCalls[3].args.ifHash, "h2", "queued refresh must use post-action hash");
+    assert.equal(inFlight, 1);
+    assert.equal(maxInFlight, 1);
+
+    wireCalls[3].respond({ unchanged: true, hash: "h2", timestamp: "2026-01-01T00:00:10Z", serverMs: 1 });
+    await new Promise((r) => setImmediate(r));
+    assert.equal(inFlight, 0);
+    assert.equal(maxInFlight, 1);
+
+    // 4. Separate sequence with NO refresh pending: start configure first, then click Refresh while configure is in flight
+    const ecoBtn2 = mkEl("m-eco2", { "data-m": "eco" });
+    appRoot.dispatch("click", { target: { closest: () => ecoBtn2 } });
+    assert.equal(wireCalls.length, 5);
+    assert.equal(wireCalls[4].name, "clamshell_configure");
+    assert.equal(inFlight, 1);
+
+    appRoot.dispatch("click", { target: { closest: () => byId.get("refresh-btn")! } });
+    assert.equal(wireCalls.length, 5, "refresh first requested during configure must wait until configure settles");
+    assert.equal(inFlight, 1);
+    assert.equal(maxInFlight, 1);
+
+    wireCalls[4].respond({
+      ...boot,
+      settings: { ...boot.settings, modeOverride: "eco" },
+      policy: { ...boot.policy, profile: "eco", modeSource: "manual", maxJobs: 2 },
+      hash: "h3",
+      serverMs: 1,
+    });
+    await new Promise((r) => setImmediate(r));
+    assert.equal(wireCalls.length, 6);
+    assert.equal(wireCalls[5].name, "clamshell_refresh");
+    assert.equal(wireCalls[5].args.force, true);
+    assert.equal(wireCalls[5].args.fresh, true);
+    assert.equal(wireCalls[5].args.ifHash, "h3");
+    assert.equal(inFlight, 1);
+    assert.equal(maxInFlight, 1);
+
+    wireCalls[5].respond({ unchanged: true, hash: "h3", timestamp: "2026-01-01T00:00:15Z", serverMs: 1 });
+    await new Promise((r) => setImmediate(r));
+    assert.equal(inFlight, 0);
+    assert.equal(maxInFlight, 1);
   });
 
   it("stretches .gd 2-column grid cards to identical row height without align-items:start", () => {
