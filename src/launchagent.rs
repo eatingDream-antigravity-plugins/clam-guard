@@ -10,9 +10,12 @@ use crate::state::{
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 pub const LAUNCHAGENT_LABEL: &str = "dev.mac-clamshell-mcp.display-guard";
 pub const DEFAULT_GUARD_INTERVAL_SECS: u64 = 10;
+const BOOTOUT_CONVERGE_RETRIES: usize = 5;
+const BOOTOUT_CONVERGE_POLL_INTERVAL: Duration = Duration::from_millis(200);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -318,9 +321,12 @@ pub fn uninstall_launchagent(data_dir: &Path) -> Result<GuardServiceStatus, Stri
     } else {
         #[cfg(all(target_os = "macos", not(test)))]
         {
-            uninstall_verified(&p_path, current_uid(), |args, timeout| {
-                run_cmd_exit_code("/bin/launchctl", args, timeout).0
-            })?
+            uninstall_verified(
+                &p_path,
+                current_uid(),
+                |args, timeout| run_cmd_exit_code("/bin/launchctl", args, timeout).0,
+                std::thread::sleep,
+            )?
         }
         #[cfg(any(not(target_os = "macos"), test))]
         {
@@ -344,11 +350,20 @@ fn uninstall_verified(
     path: &Path,
     uid: u32,
     mut launchctl: impl FnMut(&[&str], u64) -> Option<i32>,
+    mut sleep_fn: impl FnMut(Duration),
 ) -> Result<Option<String>, String> {
     let target = format!("gui/{uid}/{LAUNCHAGENT_LABEL}");
     let bootout = launchctl(&["bootout", &target], 2000);
     let removal = remove_plist(path);
-    let print = launchctl(&["print", &target], 1500);
+    let mut print = launchctl(&["print", &target], 1500);
+    // launchd tears down services asynchronously after bootout; poll briefly before failing closed.
+    for _ in 0..BOOTOUT_CONVERGE_RETRIES {
+        if print != Some(0) {
+            break;
+        }
+        sleep_fn(BOOTOUT_CONVERGE_POLL_INTERVAL);
+        print = launchctl(&["print", &target], 1500);
+    }
     let describe = |code: Option<i32>| match code {
         Some(code) => format!("exit code {code}"),
         None => "no exit status".to_string(),
@@ -382,6 +397,7 @@ fn uninstall_verified(
 mod tests {
     use super::*;
     use crate::state::atomic_write;
+    use std::collections::VecDeque;
 
     #[test]
     fn uninstall_verifies_launchd_even_on_bootout_failure() {
@@ -397,18 +413,37 @@ mod tests {
         ] {
             atomic_write(&plist, b"plist").unwrap();
             let mut methods = Vec::new();
-            let result = uninstall_verified(&plist, 123, |args, _| {
-                assert_eq!(args[1], format!("gui/123/{LAUNCHAGENT_LABEL}"));
-                methods.push(args[0].to_string());
-                if args[0] == "bootout" {
-                    assert!(plist.is_file());
-                    bootout
-                } else {
-                    assert!(!plist.exists(), "print must run after plist removal");
-                    print
-                }
-            });
-            assert_eq!(methods, ["bootout", "print"]);
+            let mut sleeps = Vec::new();
+            let result = uninstall_verified(
+                &plist,
+                123,
+                |args, _| {
+                    assert_eq!(args[1], format!("gui/123/{LAUNCHAGENT_LABEL}"));
+                    methods.push(args[0].to_string());
+                    if args[0] == "bootout" {
+                        assert!(plist.is_file());
+                        bootout
+                    } else {
+                        assert!(!plist.exists(), "print must run after plist removal");
+                        print
+                    }
+                },
+                |dur| sleeps.push(dur),
+            );
+            let expected_methods = if print == Some(0) {
+                vec![
+                    "bootout", "print", "print", "print", "print", "print", "print",
+                ]
+            } else {
+                vec!["bootout", "print"]
+            };
+            assert_eq!(methods, expected_methods);
+            let expected_sleeps = if print == Some(0) {
+                vec![BOOTOUT_CONVERGE_POLL_INTERVAL; BOOTOUT_CONVERGE_RETRIES]
+            } else {
+                Vec::new()
+            };
+            assert_eq!(sleeps, expected_sleeps);
             match (bootout, print) {
                 (Some(0), Some(113)) => assert_eq!(result.unwrap(), None),
                 (Some(5), Some(113)) => {
@@ -424,6 +459,74 @@ mod tests {
                 _ => assert!(result.unwrap_err().contains("could not verify")),
             }
         }
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn uninstall_retries_async_bootout_convergence_and_fails_closed() {
+        let dir = std::env::temp_dir().join(format!(
+            "clamshell-launchctl-converge-test-{}",
+            std::process::id()
+        ));
+        let plist = dir.join("agent.plist");
+
+        // (a) bootout=0 -> print=0 -> print=113 converges cleanly after 1x200ms backoff.
+        atomic_write(&plist, b"plist").unwrap();
+        let mut prints = VecDeque::from([Some(0), Some(113)]);
+        let mut methods = Vec::new();
+        let mut sleeps = Vec::new();
+        let res = uninstall_verified(
+            &plist,
+            123,
+            |args, _| {
+                assert_eq!(args[1], format!("gui/123/{LAUNCHAGENT_LABEL}"));
+                methods.push(args[0].to_string());
+                if args[0] == "bootout" {
+                    assert!(plist.is_file());
+                    Some(0)
+                } else {
+                    assert!(!plist.exists(), "print must run after plist removal");
+                    prints.pop_front().expect("unexpected extra print call")
+                }
+            },
+            |dur| sleeps.push(dur),
+        );
+        assert_eq!(res.unwrap(), None);
+        assert!(prints.is_empty());
+        assert_eq!(methods, ["bootout", "print", "print"]);
+        assert_eq!(sleeps, [Duration::from_millis(200)]);
+
+        // (b) bootout=0 followed by 6 consecutive print=0 calls fails closed after 5x200ms sleeps.
+        atomic_write(&plist, b"plist").unwrap();
+        let mut prints = VecDeque::from([Some(0); 6]);
+        let mut methods = Vec::new();
+        let mut sleeps = Vec::new();
+        let err = uninstall_verified(
+            &plist,
+            123,
+            |args, _| {
+                assert_eq!(args[1], format!("gui/123/{LAUNCHAGENT_LABEL}"));
+                methods.push(args[0].to_string());
+                if args[0] == "bootout" {
+                    assert!(plist.is_file());
+                    Some(0)
+                } else {
+                    assert!(!plist.exists(), "print must run after plist removal");
+                    prints.pop_front().expect("unexpected extra print call")
+                }
+            },
+            |dur| sleeps.push(dur),
+        )
+        .unwrap_err();
+        assert!(err.contains("still loaded after uninstall"));
+        assert!(err.contains("exit code 0"));
+        assert!(prints.is_empty());
+        assert_eq!(
+            methods,
+            ["bootout", "print", "print", "print", "print", "print", "print"]
+        );
+        assert_eq!(sleeps, vec![Duration::from_millis(200); 5]);
+
         fs::remove_dir_all(dir).unwrap();
     }
 
