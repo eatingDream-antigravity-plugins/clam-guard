@@ -2,6 +2,13 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.6.6](https://github.com/eatingDream-antigravity-plugins/clam-guard/compare/v1.6.5...v1.6.6) (2026-11-30)
+
+
+### Bug Fixes
+
+* **panel:** sync panel-kit bridge and enlarge mobile #tc-grp touch targets ([#50](https://github.com/eatingDream-antigravity-plugins/clam-guard/issues/50)) ([55d2ab7](https://github.com/eatingDream-antigravity-plugins/clam-guard/commit/55d2ab787b8c300376bdf0e79c8ad8e4ef3a7438))
+
 ## [1.6.5](https://github.com/eatingDream-antigravity-plugins/clam-guard/compare/v1.6.4...v1.6.5) (2026-11-29)
 
 
