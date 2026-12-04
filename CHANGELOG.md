@@ -2,6 +2,13 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.7.3](https://github.com/eatingDream-antigravity-plugins/clam-guard/compare/v1.7.2...v1.7.3) (2026-12-04)
+
+
+### Documentation
+
+* prune restated architecture file map from AGENTS.md ([#67](https://github.com/eatingDream-antigravity-plugins/clam-guard/issues/67)) ([1eef763](https://github.com/eatingDream-antigravity-plugins/clam-guard/commit/1eef7633b37304f595d078c197ff26b801686083))
+
 ## [1.7.2](https://github.com/eatingDream-antigravity-plugins/clam-guard/compare/v1.7.1...v1.7.2) (2026-12-03)
 
 
