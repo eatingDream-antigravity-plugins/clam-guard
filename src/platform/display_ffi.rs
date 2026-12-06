@@ -1,5 +1,5 @@
 use std::ffi::CString;
-#[cfg(all(target_os = "macos", not(test)))]
+#[cfg(any(all(target_os = "macos", not(test)), test))]
 use std::process::{Command, Stdio};
 #[cfg(any(test, feature = "test-mocks"))]
 use std::sync::Mutex;
@@ -19,6 +19,15 @@ pub trait DisplayBackend: Send + Sync {
     fn get_brightness(&self, display_id: u32) -> Option<f32>;
     fn set_brightness(&self, display_id: u32, level: f32) -> bool;
     fn sleep_display_now(&self) -> bool;
+    /// Put displays to sleep only while `should_continue()` remains true.
+    /// Re-checks `should_continue()` immediately before triggering sleep and while waiting on
+    /// any external fallback subprocess, aborting immediately if the condition flips.
+    fn sleep_display_while(&self, should_continue: &mut dyn FnMut() -> bool) -> bool {
+        if !should_continue() {
+            return false;
+        }
+        self.sleep_display_now()
+    }
     fn lock_screen_now(&self) -> Result<LockScreenOutcome, String>;
 }
 
@@ -122,6 +131,8 @@ mod darwin {
     // CoreGraphics `boolean_t` is 32-bit unsigned int on macOS, not 1-byte C99 `_Bool`.
     type CgDisplayIsBuiltinFn = unsafe extern "C" fn(display: u32) -> u32;
     type CgDisplayIsAsleepFn = unsafe extern "C" fn(display: u32) -> u32;
+    type CgEventSourceSecondsSinceLastEventTypeFn =
+        unsafe extern "C" fn(source_state_id: i32, event_type: u32) -> f64;
 
     type DsGetBrightnessFn = unsafe extern "C" fn(display: u32, brightness: *mut f32) -> i32;
     #[cfg(not(test))]
@@ -129,10 +140,41 @@ mod darwin {
     #[cfg(not(test))]
     type SacLockScreenImmediateFn = unsafe extern "C" fn();
 
+    #[cfg(not(test))]
+    type IoServiceMatchingFn = unsafe extern "C" fn(name: *const libc::c_char) -> *mut c_void;
+    #[cfg(not(test))]
+    type IoServiceGetMatchingServiceFn =
+        unsafe extern "C" fn(main_port: u32, matching: *mut c_void) -> u32;
+    #[cfg(not(test))]
+    type IoRegistryEntryCreateCfPropertyFn = unsafe extern "C" fn(
+        entry: u32,
+        key: *const c_void,
+        allocator: *const c_void,
+        options: u32,
+    ) -> *const c_void;
+    #[cfg(not(test))]
+    type IoRegistryEntrySetCfPropertyFn =
+        unsafe extern "C" fn(entry: u32, key: *const c_void, property: *const c_void) -> i32;
+    #[cfg(not(test))]
+    type IoObjectReleaseFn = unsafe extern "C" fn(object: u32) -> i32;
+    #[cfg(not(test))]
+    type CfStringCreateWithCStringFn = unsafe extern "C" fn(
+        alloc: *const c_void,
+        c_str: *const libc::c_char,
+        encoding: u32,
+    ) -> *const c_void;
+    #[cfg(not(test))]
+    type CfGetTypeIdFn = unsafe extern "C" fn(cf: *const c_void) -> usize;
+    #[cfg(not(test))]
+    type CfTypeIdFn = unsafe extern "C" fn() -> usize;
+    #[cfg(not(test))]
+    type CfReleaseFn = unsafe extern "C" fn(cf: *const c_void);
+
     struct CgApi {
         get_online: CgGetOnlineDisplayListFn,
         is_builtin: CgDisplayIsBuiltinFn,
         is_asleep: CgDisplayIsAsleepFn,
+        seconds_since_last_event: Option<CgEventSourceSecondsSinceLastEventTypeFn>,
     }
 
     struct DsApi {
@@ -140,6 +182,27 @@ mod darwin {
         #[cfg(not(test))]
         set_brightness: DsSetBrightnessFn,
     }
+
+    #[cfg(not(test))]
+    struct IoDisplaySleepApi {
+        service_matching: IoServiceMatchingFn,
+        get_matching_service: IoServiceGetMatchingServiceFn,
+        create_cf_property: IoRegistryEntryCreateCfPropertyFn,
+        set_cf_property: IoRegistryEntrySetCfPropertyFn,
+        object_release: IoObjectReleaseFn,
+        cf_get_type_id: CfGetTypeIdFn,
+        cf_dict_type_id: CfTypeIdFn,
+        cf_release: CfReleaseFn,
+        io_pm_key: *const c_void,
+        request_idle_key: *const c_void,
+        cf_true: *const c_void,
+    }
+
+    #[cfg(not(test))]
+    // Immutable CFStringRef/CFBooleanRef + system framework function pointers are safe to share.
+    unsafe impl Send for IoDisplaySleepApi {}
+    #[cfg(not(test))]
+    unsafe impl Sync for IoDisplaySleepApi {}
 
     #[cfg(not(test))]
     #[link(name = "CoreGraphics", kind = "framework")]
@@ -219,10 +282,17 @@ mod darwin {
                 handle,
                 "CGDisplayIsAsleep",
             )?);
+            let seconds_since_last_event =
+                load_sym(handle, "CGEventSourceSecondsSinceLastEventType").map(|ptr| {
+                    std::mem::transmute::<*mut c_void, CgEventSourceSecondsSinceLastEventTypeFn>(
+                        ptr,
+                    )
+                });
             Some(CgApi {
                 get_online,
                 is_builtin,
                 is_asleep,
+                seconds_since_last_event,
             })
         })
         .as_ref()
@@ -322,6 +392,141 @@ mod darwin {
         unsafe { (api.set_brightness)(display_id, clamped) == 0 }
     }
 
+    pub fn hid_idle_secs_cg() -> Option<f64> {
+        const K_CG_EVENT_SOURCE_STATE_HID_SYSTEM_STATE: i32 = 1;
+        const K_CG_ANY_INPUT_EVENT_TYPE: u32 = u32::MAX;
+        let f = cg_api()?.seconds_since_last_event?;
+        let secs = unsafe {
+            f(
+                K_CG_EVENT_SOURCE_STATE_HID_SYSTEM_STATE,
+                K_CG_ANY_INPUT_EVENT_TYPE,
+            )
+        };
+        (secs.is_finite() && secs >= 0.0).then_some(secs)
+    }
+
+    #[cfg(not(test))]
+    fn io_display_sleep_api() -> Option<&'static IoDisplaySleepApi> {
+        const K_CF_STRING_ENCODING_UTF8: u32 = 0x0800_0100;
+        static API: OnceLock<Option<IoDisplaySleepApi>> = OnceLock::new();
+        API.get_or_init(|| unsafe {
+            let iokit_path =
+                CString::new("/System/Library/Frameworks/IOKit.framework/IOKit").ok()?;
+            let cf_path = CString::new(
+                "/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation",
+            )
+            .ok()?;
+            let iokit = libc::dlopen(iokit_path.as_ptr(), libc::RTLD_LAZY | libc::RTLD_LOCAL);
+            let cf = libc::dlopen(cf_path.as_ptr(), libc::RTLD_LAZY | libc::RTLD_LOCAL);
+            if iokit.is_null() || cf.is_null() {
+                return None;
+            }
+            let service_matching = std::mem::transmute::<*mut c_void, IoServiceMatchingFn>(
+                load_sym(iokit, "IOServiceMatching")?,
+            );
+            let get_matching_service =
+                std::mem::transmute::<*mut c_void, IoServiceGetMatchingServiceFn>(load_sym(
+                    iokit,
+                    "IOServiceGetMatchingService",
+                )?);
+            let create_cf_property =
+                std::mem::transmute::<*mut c_void, IoRegistryEntryCreateCfPropertyFn>(load_sym(
+                    iokit,
+                    "IORegistryEntryCreateCFProperty",
+                )?);
+            let set_cf_property =
+                std::mem::transmute::<*mut c_void, IoRegistryEntrySetCfPropertyFn>(load_sym(
+                    iokit,
+                    "IORegistryEntrySetCFProperty",
+                )?);
+            let object_release = std::mem::transmute::<*mut c_void, IoObjectReleaseFn>(load_sym(
+                iokit,
+                "IOObjectRelease",
+            )?);
+            let cf_str_create = std::mem::transmute::<*mut c_void, CfStringCreateWithCStringFn>(
+                load_sym(cf, "CFStringCreateWithCString")?,
+            );
+            let cf_get_type_id = std::mem::transmute::<*mut c_void, CfGetTypeIdFn>(load_sym(
+                cf,
+                "CFGetTypeID",
+            )?);
+            let cf_dict_type_id = std::mem::transmute::<*mut c_void, CfTypeIdFn>(load_sym(
+                cf,
+                "CFDictionaryGetTypeID",
+            )?);
+            let cf_release =
+                std::mem::transmute::<*mut c_void, CfReleaseFn>(load_sym(cf, "CFRelease")?);
+            let cf_true_sym = load_sym(cf, "kCFBooleanTrue")?;
+            let cf_true = *(cf_true_sym as *const *const c_void);
+            if cf_true.is_null() {
+                return None;
+            }
+            let io_pm_key = cf_str_create(
+                std::ptr::null(),
+                c"IOPowerManagement".as_ptr(),
+                K_CF_STRING_ENCODING_UTF8,
+            );
+            if io_pm_key.is_null() {
+                return None;
+            }
+            let request_idle_key = cf_str_create(
+                std::ptr::null(),
+                c"IORequestIdle".as_ptr(),
+                K_CF_STRING_ENCODING_UTF8,
+            );
+            if request_idle_key.is_null() {
+                cf_release(io_pm_key);
+                return None;
+            }
+            Some(IoDisplaySleepApi {
+                service_matching,
+                get_matching_service,
+                create_cf_property,
+                set_cf_property,
+                object_release,
+                cf_get_type_id,
+                cf_dict_type_id,
+                cf_release,
+                io_pm_key,
+                request_idle_key,
+                cf_true,
+            })
+        })
+        .as_ref()
+    }
+
+    #[cfg(not(test))]
+    pub fn try_sleep_display_iokit(should_continue: &mut dyn FnMut() -> bool) -> bool {
+        let Some(api) = io_display_sleep_api() else {
+            return false;
+        };
+        unsafe {
+            let matching = (api.service_matching)(c"IODisplayWrangler".as_ptr());
+            if matching.is_null() {
+                return false;
+            }
+            let wrangler = (api.get_matching_service)(0, matching);
+            if wrangler == 0 {
+                return false;
+            }
+            // Only use in-process `IODisplayWrangler` `IORequestIdle` when the wrangler exposes
+            // `IOPowerManagement` (Intel Macs). On Apple Silicon, `IODisplayWrangler` is a stub
+            // without `IOPowerManagement` and display sleep goes through SkyLight via `pmset`.
+            let pm = (api.create_cf_property)(wrangler, api.io_pm_key, std::ptr::null(), 0);
+            let has_pm_dict = !pm.is_null() && (api.cf_get_type_id)(pm) == (api.cf_dict_type_id)();
+            if !pm.is_null() {
+                (api.cf_release)(pm);
+            }
+            if !has_pm_dict || !should_continue() {
+                let _ = (api.object_release)(wrangler);
+                return false;
+            }
+            let kr = (api.set_cf_property)(wrangler, api.request_idle_key, api.cf_true);
+            let _ = (api.object_release)(wrangler);
+            kr == 0
+        }
+    }
+
     #[cfg(not(test))]
     pub fn lock_screen_immediate() -> bool {
         let Some(lock_fn) = sac_lock_fn() else {
@@ -397,8 +602,16 @@ fn confirm_lock_outcome(
     }
 }
 
-#[cfg(all(target_os = "macos", not(test)))]
-fn run_cmd_status(cmd: &str, args: &[&str], timeout_ms: u64) -> bool {
+#[cfg(any(all(target_os = "macos", not(test)), test))]
+fn run_cmd_status_while(
+    cmd: &str,
+    args: &[&str],
+    timeout_ms: u64,
+    should_continue: &mut dyn FnMut() -> bool,
+) -> bool {
+    if !should_continue() {
+        return false;
+    }
     let Ok(mut child) = Command::new(cmd)
         .args(args)
         .stdin(Stdio::null())
@@ -413,16 +626,25 @@ fn run_cmd_status(cmd: &str, args: &[&str], timeout_ms: u64) -> bool {
         match child.try_wait() {
             Ok(Some(status)) => return status.success(),
             Ok(None) => {
-                if Instant::now() >= deadline {
+                if !should_continue() || Instant::now() >= deadline {
                     let _ = child.kill();
                     let _ = child.wait();
                     return false;
                 }
-                std::thread::sleep(Duration::from_millis(15));
+                std::thread::sleep(Duration::from_millis(5));
             }
-            Err(_) => return false,
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return false;
+            }
         }
     }
+}
+
+#[cfg(all(target_os = "macos", not(test)))]
+fn run_cmd_status(cmd: &str, args: &[&str], timeout_ms: u64) -> bool {
+    run_cmd_status_while(cmd, args, timeout_ms, &mut || true)
 }
 
 #[cfg(all(target_os = "macos", not(test)))]
@@ -432,6 +654,16 @@ pub fn session_is_locked_fast() -> Option<bool> {
 
 #[cfg(any(not(target_os = "macos"), test))]
 pub fn session_is_locked_fast() -> Option<bool> {
+    None
+}
+
+#[cfg(target_os = "macos")]
+pub fn hid_idle_secs_cg_fast() -> Option<f64> {
+    darwin::hid_idle_secs_cg()
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn hid_idle_secs_cg_fast() -> Option<f64> {
     None
 }
 
@@ -522,6 +754,13 @@ impl DisplayBackend for MacOsDisplayBackend {
     }
 
     fn sleep_display_now(&self) -> bool {
+        self.sleep_display_while(&mut || true)
+    }
+
+    fn sleep_display_while(&self, should_continue: &mut dyn FnMut() -> bool) -> bool {
+        if !should_continue() {
+            return false;
+        }
         #[cfg(any(test, feature = "test-mocks"))]
         if let Some(res) = with_mock_display(|st| {
             if st.mode == "fail_sleep" {
@@ -534,7 +773,18 @@ impl DisplayBackend for MacOsDisplayBackend {
         }
         #[cfg(all(target_os = "macos", not(test)))]
         {
-            run_cmd_status("/usr/bin/pmset", &["displaysleepnow"], 3000)
+            if darwin::try_sleep_display_iokit(should_continue) {
+                return true;
+            }
+            if !should_continue() {
+                return false;
+            }
+            run_cmd_status_while(
+                "/usr/bin/pmset",
+                &["displaysleepnow"],
+                3000,
+                should_continue,
+            )
         }
         #[cfg(any(not(target_os = "macos"), test))]
         {
@@ -690,7 +940,40 @@ mod tests {
         let backend = MacOsDisplayBackend;
         assert!(!backend.set_brightness(1, 0.5));
         assert!(!backend.sleep_display_now());
+        assert!(!backend.sleep_display_while(&mut || true));
         let lock_err = backend.lock_screen_now().unwrap_err();
         assert!(lock_err.contains("#[cfg(test)]"));
+    }
+
+    #[test]
+    fn run_cmd_status_while_aborts_before_spawn_and_kills_inflight_child() {
+        // 1. Predicate false before spawn -> never spawns and returns false immediately
+        assert!(!run_cmd_status_while(
+            "/usr/bin/true",
+            &[],
+            1000,
+            &mut || { false }
+        ));
+
+        // 2. Predicate true -> normal quick command succeeds
+        assert!(run_cmd_status_while(
+            "/usr/bin/true",
+            &[],
+            1000,
+            &mut || { true }
+        ));
+
+        // 3. Predicate flips false while subprocess is running -> kills child promptly
+        let mut checks = 0u32;
+        let t0 = Instant::now();
+        let ok = run_cmd_status_while("/bin/sleep", &["5"], 5000, &mut || {
+            checks += 1;
+            checks <= 2
+        });
+        assert!(!ok);
+        assert!(
+            t0.elapsed() < Duration::from_secs(1),
+            "abortable subprocess must terminate promptly when predicate flips false"
+        );
     }
 }

@@ -350,7 +350,7 @@ pub fn list_tools_json(apps_capable: bool) -> Value {
                         },
                         "lockAutoSleep": {
                             "type": "boolean",
-                            "description": "Automatically turn off display power 4s after the screen locks while open (without changing brightness)."
+                            "description": "Automatically turn off display power after 15s of HID inactivity while the screen is locked and open (without changing brightness)."
                         },
                         "thermalBrightCapPct": {
                             "type": "integer",

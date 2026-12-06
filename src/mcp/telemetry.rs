@@ -612,7 +612,9 @@ impl<P: ProbeBackend, D: DisplayBackend> TelemetryEngine<P, D> {
     pub fn sleep_display(&self) -> Result<(bool, u64), String> {
         let t0 = Instant::now();
         if !self.display.sleep_display_now() {
-            return Err("failed to put display to sleep via pmset displaysleepnow".to_string());
+            return Err(
+                "failed to put display to sleep via IOKit or pmset displaysleepnow".to_string(),
+            );
         }
         self.invalidate_cache();
         let all_asleep = || {

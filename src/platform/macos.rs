@@ -83,6 +83,10 @@ pub trait ProbeBackend: Send + Sync {
     fn screen_locked_fast(&self) -> Option<bool> {
         None
     }
+    /// Uncached real HID user idle duration in seconds (`<0.1ms` IOKit `IOHIDSystem` / CoreGraphics).
+    fn hid_idle_secs_fast(&self) -> Option<f64> {
+        None
+    }
 }
 
 pub fn parse_bool_token(val: &str) -> Option<bool> {
@@ -711,6 +715,8 @@ mod native {
         the_dict: *const libc::c_void,
         key: *const libc::c_void,
     ) -> *const libc::c_void;
+    type CfDataGetLengthFn = unsafe extern "C" fn(the_data: *const libc::c_void) -> isize;
+    type CfDataGetBytePtrFn = unsafe extern "C" fn(the_data: *const libc::c_void) -> *const u8;
     type CfReleaseFn = unsafe extern "C" fn(cf: *const libc::c_void);
 
     struct HidTempApi {
@@ -758,6 +764,9 @@ mod native {
         cf_array_get_value: CfArrayGetValueAtIndexFn,
         cf_dict_type_id: CfTypeIdFn,
         cf_dict_get_value: CfDictionaryGetValueFn,
+        cf_data_type_id: CfTypeIdFn,
+        cf_data_get_length: CfDataGetLengthFn,
+        cf_data_get_byte_ptr: CfDataGetBytePtrFn,
         cf_release: CfReleaseFn,
         clamshell_key: *const libc::c_void,
         causes_sleep_key: *const libc::c_void,
@@ -765,6 +774,7 @@ mod native {
         screen_locked_key: *const libc::c_void,
         on_console_key: *const libc::c_void,
         login_done_key: *const libc::c_void,
+        hid_idle_key: *const libc::c_void,
         external_key: *const libc::c_void,
         iomfb_brightness_key: *const libc::c_void,
         io_pm_key: *const libc::c_void,
@@ -894,6 +904,18 @@ mod native {
                     cf,
                     "CFDictionaryGetValue",
                 )?);
+            let cf_data_type_id = std::mem::transmute::<*mut libc::c_void, CfTypeIdFn>(load_sym(
+                cf,
+                "CFDataGetTypeID",
+            )?);
+            let cf_data_get_length = std::mem::transmute::<*mut libc::c_void, CfDataGetLengthFn>(
+                load_sym(cf, "CFDataGetLength")?,
+            );
+            let cf_data_get_byte_ptr =
+                std::mem::transmute::<*mut libc::c_void, CfDataGetBytePtrFn>(load_sym(
+                    cf,
+                    "CFDataGetBytePtr",
+                )?);
             let cf_release = std::mem::transmute::<*mut libc::c_void, CfReleaseFn>(load_sym(
                 cf,
                 "CFRelease",
@@ -911,6 +933,7 @@ mod native {
             let screen_locked_key = mk_str("CGSSessionScreenIsLocked")?;
             let on_console_key = mk_str("kCGSSessionOnConsoleKey")?;
             let login_done_key = mk_str("kCGSessionLoginDoneKey")?;
+            let hid_idle_key = mk_str("HIDIdleTime")?;
             let external_key = mk_str("external")?;
             let iomfb_brightness_key = mk_str("IOMFBBrightnessLevel")?;
             let io_pm_key = mk_str("IOPowerManagement")?;
@@ -1074,6 +1097,9 @@ mod native {
                 cf_array_get_value,
                 cf_dict_type_id,
                 cf_dict_get_value,
+                cf_data_type_id,
+                cf_data_get_length,
+                cf_data_get_byte_ptr,
                 cf_release,
                 clamshell_key,
                 causes_sleep_key,
@@ -1081,6 +1107,7 @@ mod native {
                 screen_locked_key,
                 on_console_key,
                 login_done_key,
+                hid_idle_key,
                 external_key,
                 iomfb_brightness_key,
                 io_pm_key,
@@ -1117,6 +1144,27 @@ mod native {
             let mut out: i64 = 0;
             ((self.cf_number_get_value)(val, K_CF_NUMBER_SINT64_TYPE, (&raw mut out).cast()) != 0)
                 .then_some(out)
+        }
+
+        unsafe fn cf_u64_or_data(&self, val: *const libc::c_void) -> Option<u64> {
+            if val.is_null() {
+                return None;
+            }
+            let tid = (self.cf_get_type_id)(val);
+            if tid == (self.cf_number_type_id)() {
+                return self.cf_i64(val).and_then(|v| u64::try_from(v).ok());
+            }
+            if tid == (self.cf_data_type_id)()
+                && (self.cf_data_get_length)(val) == std::mem::size_of::<u64>() as isize
+            {
+                let ptr = (self.cf_data_get_byte_ptr)(val);
+                if !ptr.is_null() {
+                    let mut bytes = [0u8; 8];
+                    std::ptr::copy_nonoverlapping(ptr, bytes.as_mut_ptr(), 8);
+                    return Some(u64::from_ne_bytes(bytes));
+                }
+            }
+            None
         }
 
         unsafe fn cf_string(&self, val: *const libc::c_void) -> Option<String> {
@@ -1256,6 +1304,31 @@ mod native {
             }
             (api.cf_release)(blob);
             Some((power_source, pct, detail))
+        }
+    }
+
+    /// Native `< 0.1ms` kernel HID idle time in seconds via `IOHIDSystem` `"HIDIdleTime"`.
+    /// Works reliably from LaunchAgents and during lock-screen Secure Input without WindowServer.
+    pub fn hid_idle_secs_iokit() -> Option<f64> {
+        let api = iokit_api()?;
+        unsafe {
+            let matching = (api.service_matching)(c"IOHIDSystem".as_ptr());
+            if matching.is_null() {
+                return None;
+            }
+            let service = (api.get_matching_service)(0, matching);
+            if service == 0 {
+                return None;
+            }
+            let prop = (api.create_cf_property)(service, api.hid_idle_key, std::ptr::null(), 0);
+            let _ = (api.object_release)(service);
+            if prop.is_null() {
+                return None;
+            }
+            let ns = api.cf_u64_or_data(prop);
+            (api.cf_release)(prop);
+            ns.map(|n| (n as f64) / 1_000_000_000.0)
+                .filter(|s| s.is_finite() && *s >= 0.0)
         }
     }
 
@@ -1820,6 +1893,31 @@ fn probe_screen_locked() -> Option<bool> {
     None
 }
 
+fn probe_hid_idle_secs() -> Option<f64> {
+    #[cfg(any(test, feature = "test-mocks"))]
+    {
+        if let Some(mock) = mock_value("MAC_CLAMSHELL_MOCK_HID_IDLE_SECS") {
+            let trimmed = mock.trim();
+            if trimmed.eq_ignore_ascii_case("none") || trimmed.eq_ignore_ascii_case("unavailable") {
+                return None;
+            }
+            return trimmed
+                .parse::<f64>()
+                .ok()
+                .filter(|v| v.is_finite() && *v >= 0.0);
+        }
+        if mock_host_enabled() {
+            return Some(0.0);
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        native::hid_idle_secs_iokit().or_else(super::display_ffi::hid_idle_secs_cg_fast)
+    }
+    #[cfg(not(target_os = "macos"))]
+    None
+}
+
 fn probe_display_asleep() -> Option<bool> {
     #[cfg(any(test, feature = "test-mocks"))]
     {
@@ -2007,6 +2105,10 @@ impl ProbeBackend for MacOsProbeBackend {
 
     fn screen_locked_fast(&self) -> Option<bool> {
         probe_screen_locked()
+    }
+
+    fn hid_idle_secs_fast(&self) -> Option<f64> {
+        probe_hid_idle_secs()
     }
 
     fn probe_hardware(&self) -> HardwareProbe {
@@ -2336,6 +2438,17 @@ mod tests {
                 locked.is_some(),
                 "expected IOConsoleUsers CGSSessionScreenIsLocked query to return Some(bool)"
             );
+            let hid_idle = native::hid_idle_secs_iokit();
+            assert!(
+                hid_idle.is_some_and(|s| s.is_finite() && s >= 0.0),
+                "expected IOHIDSystem HIDIdleTime query to return non-negative finite seconds, got {hid_idle:?}"
+            );
+            if let Some(s) = crate::platform::display_ffi::hid_idle_secs_cg_fast() {
+                assert!(
+                    s.is_finite() && s >= 0.0,
+                    "expected CGEventSourceSecondsSinceLastEventType query to return non-negative finite seconds, got {s}"
+                );
+            }
             let disp_asleep = native::display_asleep_iokit();
             assert!(
                 disp_asleep.is_some(),
