@@ -131,6 +131,10 @@ pub fn lock_path(data_dir: &Path) -> PathBuf {
     data_dir.join("display-guard.lock")
 }
 
+pub fn sleep_lock_path(data_dir: &Path) -> PathBuf {
+    data_dir.join("display-guard-sleep.lock")
+}
+
 pub fn daemon_lock_path(data_dir: &Path) -> PathBuf {
     data_dir.join("display-guard-daemon.lock")
 }
@@ -867,6 +871,10 @@ pub struct FileLock {
 impl FileLock {
     pub fn acquire(data_dir: &Path, blocking: bool) -> io::Result<Option<Self>> {
         Self::acquire_path(&lock_path(data_dir), blocking)
+    }
+
+    pub fn acquire_sleep_lock(data_dir: &Path, blocking: bool) -> io::Result<Option<Self>> {
+        Self::acquire_path(&sleep_lock_path(data_dir), blocking)
     }
 
     fn acquire_path(path: &Path, blocking: bool) -> io::Result<Option<Self>> {

@@ -704,20 +704,28 @@ pub fn set_brightness_synced(
     Ok(action)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LockSleepAbortKind {
+    UnlockedOrLidChanged,
+    HidActive,
+    DisplayAlreadyAsleep,
+}
+
 fn closed_lid_sleep_still_valid(probe: &dyn ProbeBackend, display: &dyn DisplayBackend) -> bool {
     probe.lid_closed_fast() == Some(true) && display.get_displays().1.is_empty()
 }
 
-fn lock_auto_sleep_still_valid(probe: &dyn ProbeBackend, display: &dyn DisplayBackend) -> bool {
-    if probe.lid_closed_fast() != Some(false) {
-        return false;
-    }
-    if probe.screen_locked_fast() != Some(true) {
-        return false;
+fn check_lock_auto_sleep_invariants(probe: &dyn ProbeBackend) -> Result<(), LockSleepAbortKind> {
+    if probe.lid_closed_fast() != Some(false) || probe.screen_locked_fast() != Some(true) {
+        return Err(LockSleepAbortKind::UnlockedOrLidChanged);
     }
     if !hid_idle_meets_lock_sleep_threshold(probe.hid_idle_secs_fast()) {
-        return false;
+        return Err(LockSleepAbortKind::HidActive);
     }
+    Ok(())
+}
+
+fn any_builtin_display_awake(display: &dyn DisplayBackend) -> bool {
     let (builtins, _externals) = display.get_displays();
     !builtins.is_empty()
         && builtins
@@ -745,7 +753,7 @@ pub fn run_guard_tick_locked(
             });
         }
     };
-    let (mut plan, now, hid_idle_secs, mut persisted_changed) = {
+    let (mut plan, prev_machine, now, hid_idle_secs, mut persisted_changed, _sleep_lock) = {
         let Ok(Some(_lock)) = FileLock::acquire(data_dir, false) else {
             return Ok(GuardTickOutcome {
                 paused: false,
@@ -756,6 +764,7 @@ pub fn run_guard_tick_locked(
             });
         };
         let state = load_guard_state(data_dir);
+        let prev_machine = state.machine.clone();
         let pressure = probe.thermal_pressure_fast();
         let closed = probe.lid_closed_fast();
         let screen_locked = probe.screen_locked_fast();
@@ -766,7 +775,7 @@ pub fn run_guard_tick_locked(
                 None
             };
         let now = now_epoch_secs();
-        let plan = evaluate_guard_tick_plan(
+        let mut plan = evaluate_guard_tick_plan(
             closed,
             screen_locked,
             hid_idle_secs,
@@ -778,17 +787,29 @@ pub fn run_guard_tick_locked(
             display,
         );
         let mut persisted_changed = false;
+        let mut sleep_lock = None;
         match plan.sleep_reason {
             Some(GuardSleepReason::LockAutoSleep) => {
-                // Defer advancing `last_sleep_ts` until the pre-sleep lock/HID re-check passes:
-                // avoids an `fsync` delay right before sleeping and never poisons `last_sleep_ts`
-                // if the user unlocks or moves input in the meantime.
-                let mut pre_sleep = plan.next.clone();
-                pre_sleep.machine.last_sleep_ts = state.machine.last_sleep_ts;
-                if pre_sleep != state {
-                    save_guard_state(data_dir, &pre_sleep)
-                        .map_err(|e| format!("failed to persist display-guard state: {e}"))?;
-                    persisted_changed = true;
+                // Serialize concurrent lock-sleep attempts via a dedicated non-blocking flock
+                // without holding `display-guard.lock` (so user brightness calls never stall),
+                // and defer advancing `last_sleep_ts` until the pre-sleep check passes.
+                match FileLock::acquire_sleep_lock(data_dir, false) {
+                    Ok(Some(lock)) => {
+                        sleep_lock = Some(lock);
+                        let mut pre_sleep = plan.next.clone();
+                        pre_sleep.machine.last_sleep_ts = state.machine.last_sleep_ts;
+                        if pre_sleep != state {
+                            save_guard_state(data_dir, &pre_sleep).map_err(|e| {
+                                format!("failed to persist display-guard state: {e}")
+                            })?;
+                            persisted_changed = true;
+                        }
+                    }
+                    _ => {
+                        plan.sleep_reason = None;
+                        plan.sleep_display = false;
+                        plan.next = state;
+                    }
                 }
             }
             _ => {
@@ -799,32 +820,71 @@ pub fn run_guard_tick_locked(
                 }
             }
         }
-        (plan, now, hid_idle_secs, persisted_changed)
+        (
+            plan,
+            prev_machine,
+            now,
+            hid_idle_secs,
+            persisted_changed,
+            sleep_lock,
+        )
     };
 
     let mut final_hid_idle = hid_idle_secs;
     match plan.sleep_reason {
         Some(GuardSleepReason::ClosedLid) => {
-            let mut should_continue = || closed_lid_sleep_still_valid(probe, display);
+            let mut closed_aborted = false;
+            let mut should_continue = || {
+                let ok = closed_lid_sleep_still_valid(probe, display);
+                if !ok {
+                    closed_aborted = true;
+                }
+                ok
+            };
             let _ = display.sleep_display_while(&mut should_continue);
+            if closed_aborted {
+                // Keep an unissued initial closed-lid sleep pending so the next confirmed-closed
+                // tick retries immediately rather than waiting for the debounce/fallback timer.
+                if let Ok(Some(_lock)) = FileLock::acquire(data_dir, true) {
+                    let mut fresh = load_guard_state(data_dir);
+                    fresh.machine.last_sleep_ts = prev_machine.last_sleep_ts;
+                    if prev_machine.last_lid != "closed" {
+                        fresh.machine.last_lid = prev_machine.last_lid;
+                    }
+                    save_guard_state(data_dir, &fresh)
+                        .map_err(|e| format!("failed to persist display-guard state: {e}"))?;
+                    plan.next = fresh;
+                }
+            }
         }
         Some(GuardSleepReason::LockAutoSleep) => {
             // Final TOCTOU barrier immediately before display sleep (and polled while any
             // external `pmset` fallback runs): abort immediately if the user unlocked, produced
-            // HID input, closed the lid, or the display already went asleep.
-            let mut aborted = false;
-            let mut should_continue = || {
-                let ok = lock_auto_sleep_still_valid(probe, display);
-                if !ok {
-                    aborted = true;
-                }
-                ok
+            // HID input, closed the lid, or the display was already asleep before submission.
+            let mut abort_kind: Option<LockSleepAbortKind> = None;
+            if let Err(kind) = check_lock_auto_sleep_invariants(probe) {
+                abort_kind = Some(kind);
+            } else if !any_builtin_display_awake(display) {
+                abort_kind = Some(LockSleepAbortKind::DisplayAlreadyAsleep);
+            }
+            let slept = if abort_kind.is_none() {
+                // Once sleep is initiated, check only lid/lock/HID invariants (not `is_asleep`)
+                // so display sleep caused by our own request completes cleanly instead of aborting.
+                let mut should_continue = || match check_lock_auto_sleep_invariants(probe) {
+                    Ok(()) => true,
+                    Err(kind) => {
+                        abort_kind = Some(kind);
+                        false
+                    }
+                };
+                display.sleep_display_while(&mut should_continue)
+            } else {
+                false
             };
-            let slept = display.sleep_display_while(&mut should_continue);
-            if !aborted {
+            if abort_kind.is_none() {
                 if let Ok(Some(_lock)) = FileLock::acquire(data_dir, true) {
                     let mut fresh = load_guard_state(data_dir);
-                    fresh.machine.last_sleep_ts = now;
+                    fresh.machine.last_sleep_ts = fresh.machine.last_sleep_ts.max(now);
                     if slept {
                         fresh.machine.locked_awake_since_ts = 0.0;
                     }
@@ -834,15 +894,23 @@ pub fn run_guard_tick_locked(
                     persisted_changed = true;
                 }
             } else {
-                let still_locked = probe.screen_locked_fast() == Some(true);
-                final_hid_idle = if still_locked {
-                    probe.hid_idle_secs_fast()
-                } else {
+                // Always invalidate the old lock timer if an unlock/lid-change was observed
+                // (even if the session relocked before cleanup) or the display is already asleep.
+                let clear_timer = matches!(
+                    abort_kind,
+                    Some(
+                        LockSleepAbortKind::UnlockedOrLidChanged
+                            | LockSleepAbortKind::DisplayAlreadyAsleep
+                    )
+                ) || probe.screen_locked_fast() != Some(true);
+                final_hid_idle = if clear_timer {
                     None
+                } else {
+                    probe.hid_idle_secs_fast()
                 };
                 if let Ok(Some(_lock)) = FileLock::acquire(data_dir, true) {
                     let mut fresh = load_guard_state(data_dir);
-                    if !still_locked && fresh.machine.locked_awake_since_ts != 0.0 {
+                    if clear_timer && fresh.machine.locked_awake_since_ts != 0.0 {
                         fresh.machine.locked_awake_since_ts = 0.0;
                         save_guard_state(data_dir, &fresh)
                             .map_err(|e| format!("failed to persist display-guard state: {e}"))?;
@@ -854,6 +922,7 @@ pub fn run_guard_tick_locked(
         }
         None => {}
     }
+    drop(_sleep_lock);
 
     Ok(GuardTickOutcome {
         paused: false,
@@ -2117,10 +2186,11 @@ mod tests {
             aborted_inflight: AtomicBool::new(false),
             sleeps: Mutex::new(0),
         };
-        // 1st screen_locked inside lock -> true; 2nd pre-spawn check -> true; 3rd in-flight check -> false!
+        // 1st screen_locked inside lock -> true; 2nd pre-check -> true; 3rd pre-spawn -> true;
+        // 4th in-flight check -> false; 5th (even if relocked before cleanup!) -> true!
         let probe_inflight = ScriptedLockProbe::new(
-            vec![Some(true), Some(true), Some(false), Some(false)],
-            vec![Some(20.0), Some(20.0), Some(20.0)],
+            vec![Some(true), Some(true), Some(true), Some(false), Some(true)],
+            vec![Some(20.0), Some(20.0), Some(20.0), Some(20.0)],
         );
         let out_e = run_guard_tick_locked(&dir, &probe_inflight, &disp_e).unwrap();
         assert!(disp_e.aborted_inflight.load(Ordering::SeqCst));
@@ -2128,8 +2198,109 @@ mod tests {
         assert!(!out_e.lock_sleeping);
         assert!(!out_e.fast_poll);
         let st_e = load_guard_state(&dir);
-        assert_eq!(st_e.machine.locked_awake_since_ts, 0.0);
+        assert_eq!(
+            st_e.machine.locked_awake_since_ts, 0.0,
+            "observed unlock must invalidate old lock timer even if session relocks before cleanup"
+        );
         assert_eq!(st_e.machine.last_sleep_ts, seeded.machine.last_sleep_ts);
+
+        // Case F: Display transitioning to asleep WHILE our own sleep command is in flight must
+        // complete normally (persisting last_sleep_ts and clearing locked_awake_since_ts), not abort.
+        struct SelfSleepDisplay {
+            asleep: Mutex<bool>,
+            sleeps: Mutex<u32>,
+        }
+        impl DisplayBackend for SelfSleepDisplay {
+            fn get_displays(&self) -> (Vec<u32>, Vec<u32>) {
+                (vec![1], vec![])
+            }
+            fn is_asleep(&self, _id: u32) -> Option<bool> {
+                Some(*self.asleep.lock().unwrap())
+            }
+            fn get_brightness(&self, _id: u32) -> Option<f32> {
+                Some(0.8)
+            }
+            fn set_brightness(&self, _id: u32, _level: f32) -> bool {
+                true
+            }
+            fn sleep_display_now(&self) -> bool {
+                *self.sleeps.lock().unwrap() += 1;
+                *self.asleep.lock().unwrap() = true;
+                true
+            }
+            fn sleep_display_while(&self, should_continue: &mut dyn FnMut() -> bool) -> bool {
+                if !should_continue() {
+                    return false;
+                }
+                // Simulate pmset putting the display to sleep before try_wait() observes exit.
+                *self.asleep.lock().unwrap() = true;
+                if !should_continue() {
+                    return false;
+                }
+                *self.sleeps.lock().unwrap() += 1;
+                true
+            }
+            fn lock_screen_now(
+                &self,
+            ) -> Result<crate::platform::display_ffi::LockScreenOutcome, String> {
+                Ok(crate::platform::display_ffi::LockScreenOutcome {
+                    method: "mock",
+                    verified: true,
+                })
+            }
+        }
+        save_guard_state(&dir, &seeded).unwrap();
+        let disp_f = SelfSleepDisplay {
+            asleep: Mutex::new(false),
+            sleeps: Mutex::new(0),
+        };
+        let probe_f = ScriptedLockProbe::new(vec![Some(true)], vec![Some(20.0)]);
+        let out_f = run_guard_tick_locked(&dir, &probe_f, &disp_f).unwrap();
+        assert_eq!(*disp_f.sleeps.lock().unwrap(), 1);
+        assert!(out_f.changed);
+        let st_f = load_guard_state(&dir);
+        assert!(st_f.machine.last_sleep_ts >= now - 1.0);
+        assert_eq!(st_f.machine.locked_awake_since_ts, 0.0);
+
+        // Case G: Active display-guard-sleep.lock suppresses overlapping duplicate LockAutoSleep
+        // while leaving display-guard.lock free for brightness updates.
+        save_guard_state(&dir, &seeded).unwrap();
+        let held_sleep_lock = FileLock::acquire_sleep_lock(&dir, false).unwrap().unwrap();
+        let disp_g = MockDisplay::new(0.8, false);
+        let probe_g = ScriptedLockProbe::new(vec![Some(true)], vec![Some(20.0)]);
+        let _ = run_guard_tick_locked(&dir, &probe_g, &disp_g).unwrap();
+        assert_eq!(*disp_g.sleeps.lock().unwrap(), 0);
+        assert!(FileLock::acquire(&dir, false).unwrap().is_some());
+        drop(held_sleep_lock);
+
+        // Case H: Cancelled initial ClosedLid revalidation restores last_lid and last_sleep_ts
+        // so the next confirmed-closed tick immediately retries.
+        struct FlakyClosedProbe(Mutex<VecDeque<Option<bool>>>);
+        impl ProbeBackend for FlakyClosedProbe {
+            fn static_host(&self) -> StaticHostInfo {
+                unreachable!()
+            }
+            fn probe_hardware(&self) -> HardwareProbe {
+                unreachable!()
+            }
+            fn lid_closed_fast(&self) -> Option<bool> {
+                let mut q = self.0.lock().unwrap();
+                if q.len() > 1 {
+                    q.pop_front().unwrap()
+                } else {
+                    q.front().copied().flatten()
+                }
+            }
+        }
+        let open_state = GuardState::default();
+        save_guard_state(&dir, &open_state).unwrap();
+        let disp_h = MockDisplay::new(0.7, false);
+        let probe_h = FlakyClosedProbe(Mutex::new(VecDeque::from([Some(true), None])));
+        let _ = run_guard_tick_locked(&dir, &probe_h, &disp_h).unwrap();
+        assert_eq!(*disp_h.sleeps.lock().unwrap(), 0);
+        let st_h = load_guard_state(&dir);
+        assert_eq!(st_h.machine.last_lid, "open");
+        assert_eq!(st_h.machine.last_sleep_ts, 0.0);
 
         let _ = std::fs::remove_dir_all(&dir);
     }
