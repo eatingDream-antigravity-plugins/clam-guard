@@ -2,6 +2,13 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.7.5](https://github.com/eatingDream-antigravity-plugins/clam-guard/compare/v1.7.4...v1.7.5) (2026-12-07)
+
+
+### Bug Fixes
+
+* **guard:** enforce exact 15s lock auto-sleep timing via native probes and ThrottleInterval ([#71](https://github.com/eatingDream-antigravity-plugins/clam-guard/issues/71)) ([9daa05b](https://github.com/eatingDream-antigravity-plugins/clam-guard/commit/9daa05b312a4f573202a6d759a3b4e54fb127baa))
+
 ## [1.7.4](https://github.com/eatingDream-antigravity-plugins/clam-guard/compare/v1.7.3...v1.7.4) (2026-12-07)
 
 
