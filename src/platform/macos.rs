@@ -92,7 +92,7 @@ pub trait ProbeBackend: Send + Sync {
         None
     }
     /// Uncached Unix epoch timestamp (seconds) when the built-in display last powered on, if known.
-    fn builtin_display_on_ts_fast(&self, _now_epoch_secs: f64) -> Option<f64> {
+    fn builtin_display_on_ts_fast(&self) -> Option<f64> {
         None
     }
 }
@@ -1457,10 +1457,7 @@ mod native {
 
     /// Native `< 0.1ms` built-in display last power-on Unix epoch timestamp via Apple Silicon
     /// `AppleCLCD2` `"displayOnContinuousTimestamp"`. Returns `None` on Intel or when unavailable.
-    pub fn builtin_display_on_ts_iokit(now_epoch_secs: f64) -> Option<f64> {
-        if !now_epoch_secs.is_finite() || now_epoch_secs <= 0.0 {
-            return None;
-        }
+    pub fn builtin_display_on_ts_iokit() -> Option<f64> {
         let api = iokit_api()?;
         unsafe {
             let clcd_match = (api.service_matching)(c"AppleCLCD2".as_ptr());
@@ -1473,6 +1470,11 @@ mod native {
                 return None;
             }
             let now_ticks = mach_continuous_time();
+            let paired_epoch_secs = crate::state::now_epoch_secs();
+            if !paired_epoch_secs.is_finite() || paired_epoch_secs <= 0.0 {
+                let _ = (api.object_release)(iter);
+                return None;
+            }
             let mut latest_on_ticks: Option<u64> = None;
             loop {
                 let entry = (api.iterator_next)(iter);
@@ -1506,7 +1508,7 @@ mod native {
             }
             let _ = (api.object_release)(iter);
             let elapsed_secs = mach_ticks_to_secs(now_ticks.saturating_sub(latest_on_ticks?))?;
-            let ts = now_epoch_secs - elapsed_secs;
+            let ts = paired_epoch_secs - elapsed_secs;
             (ts.is_finite() && ts > 0.0).then_some(ts)
         }
     }
@@ -2055,19 +2057,17 @@ fn probe_screen_locked_since_ts() -> Option<f64> {
     None
 }
 
-fn probe_builtin_display_on_ts(now_epoch_secs: f64) -> Option<f64> {
+fn probe_builtin_display_on_ts() -> Option<f64> {
     #[cfg(any(test, feature = "test-mocks"))]
     if mock_host_enabled() || mock_value("MAC_CLAMSHELL_MOCK_DISPLAY").is_some() {
-        let _ = now_epoch_secs;
         return None;
     }
     #[cfg(target_os = "macos")]
     {
-        native::builtin_display_on_ts_iokit(now_epoch_secs)
+        native::builtin_display_on_ts_iokit()
     }
     #[cfg(not(target_os = "macos"))]
     {
-        let _ = now_epoch_secs;
         None
     }
 }
@@ -2269,8 +2269,8 @@ impl ProbeBackend for MacOsProbeBackend {
         probe_screen_locked_since_ts()
     }
 
-    fn builtin_display_on_ts_fast(&self, now_epoch_secs: f64) -> Option<f64> {
-        probe_builtin_display_on_ts(now_epoch_secs)
+    fn builtin_display_on_ts_fast(&self) -> Option<f64> {
+        probe_builtin_display_on_ts()
     }
 
     fn probe_hardware(&self) -> HardwareProbe {

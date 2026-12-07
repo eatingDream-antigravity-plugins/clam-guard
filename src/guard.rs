@@ -705,10 +705,14 @@ pub fn evaluate_guard_tick_plan_with_origins(
             .any(|&d| display.is_asleep(d) == Some(false));
     let mut sleep_reason = None;
     if lock_auto_sleep && screen_locked == Some(true) && any_awake {
+        let sleep_cutoff_ts = next
+            .machine
+            .last_sleep_ts
+            .max(next.machine.last_locked_display_asleep_ts);
         next.machine.locked_awake_since_ts = resolve_locked_awake_since_ts(
             next.machine.locked_awake_since_ts,
             now,
-            next.machine.last_sleep_ts,
+            sleep_cutoff_ts,
             screen_locked_since_ts,
             display_on_ts,
         );
@@ -720,7 +724,23 @@ pub fn evaluate_guard_tick_plan_with_origins(
             next.machine.last_sleep_ts = now;
         }
     } else {
+        let had_locked_timer = next.machine.locked_awake_since_ts > 0.0;
         next.machine.locked_awake_since_ts = 0.0;
+        if screen_locked == Some(true) && !any_awake && !builtins.is_empty() {
+            // Record observed display sleep while locked (once per awake->asleep or relock
+            // cycle to avoid steady-state disk writes) so Intel Macs without a display-on
+            // timestamp do not backdate a subsequent notification wake to the older lock time.
+            let lock_ts = sanitize_observed_ts(screen_locked_since_ts, now);
+            let needs_sleep_mark = had_locked_timer
+                || next.machine.last_locked_display_asleep_ts == 0.0
+                || lock_ts.is_some_and(|lt| lt >= next.machine.last_locked_display_asleep_ts);
+            if needs_sleep_mark {
+                next.machine.last_locked_display_asleep_ts =
+                    next.machine.last_locked_display_asleep_ts.max(now);
+            }
+        } else if screen_locked == Some(false) {
+            next.machine.last_locked_display_asleep_ts = 0.0;
+        }
     }
 
     next.machine.last_lid = "open".to_string();
@@ -818,12 +838,15 @@ fn check_lock_auto_sleep_invariants(
     if probe.lid_closed_fast() != Some(false) || probe.screen_locked_fast() != Some(true) {
         return Err(LockSleepAbortKind::UnlockedOrLidChanged);
     }
-    if planned_locked_since > 0.0
-        && probe.screen_locked_since_ts_fast().is_some_and(|ts| {
-            ts.is_finite() && ts > planned_locked_since + LOCK_ORIGIN_ADVANCE_EPSILON_SECS
-        })
-    {
-        return Err(LockSleepAbortKind::UnlockedOrLidChanged);
+    if planned_locked_since > 0.0 {
+        let recheck_now = now_epoch_secs();
+        if sanitize_observed_ts(probe.screen_locked_since_ts_fast(), recheck_now)
+            .is_some_and(|ts| ts > planned_locked_since + LOCK_ORIGIN_ADVANCE_EPSILON_SECS)
+            || sanitize_observed_ts(probe.builtin_display_on_ts_fast(), recheck_now)
+                .is_some_and(|ts| ts > planned_locked_since + LOCK_ORIGIN_ADVANCE_EPSILON_SECS)
+        {
+            return Err(LockSleepAbortKind::UnlockedOrLidChanged);
+        }
     }
     if !hid_idle_meets_lock_sleep_threshold(probe.hid_idle_secs_fast()) {
         return Err(LockSleepAbortKind::HidActive);
@@ -880,7 +903,7 @@ pub fn run_guard_tick_locked(
                 (
                     probe.hid_idle_secs_fast(),
                     probe.screen_locked_since_ts_fast(),
-                    probe.builtin_display_on_ts_fast(now),
+                    probe.builtin_display_on_ts_fast(),
                 )
             } else {
                 (None, None, None)
@@ -1008,23 +1031,23 @@ pub fn run_guard_tick_locked(
                     persisted_changed = true;
                 }
             } else {
-                // Always invalidate the old lock timer if an unlock/lid-change was observed
-                // (even if the session relocked before cleanup) or the display is already asleep.
-                let clear_timer = matches!(
+                // Only clear `locked_awake_since_ts` under `FileLock` if the reloaded timer still
+                // belongs to this cancelled sleep plan; preserve any newer timer persisted by a
+                // concurrent tick (e.g., after an unlock/relock or display wake).
+                let should_clear_plan = matches!(
                     abort_kind,
                     Some(
                         LockSleepAbortKind::UnlockedOrLidChanged
                             | LockSleepAbortKind::DisplayAlreadyAsleep
                     )
                 ) || probe.screen_locked_fast() != Some(true);
-                final_hid_idle = if clear_timer {
-                    None
-                } else {
-                    probe.hid_idle_secs_fast()
-                };
                 if let Ok(Some(_lock)) = FileLock::acquire(data_dir, true) {
                     let mut fresh = load_guard_state(data_dir);
-                    if clear_timer && fresh.machine.locked_awake_since_ts != 0.0 {
+                    let timer_matches_cancelled_plan = fresh.machine.locked_awake_since_ts > 0.0
+                        && (planned_locked_since <= 0.0
+                            || fresh.machine.locked_awake_since_ts
+                                <= planned_locked_since + LOCK_ORIGIN_ADVANCE_EPSILON_SECS);
+                    if should_clear_plan && timer_matches_cancelled_plan {
                         fresh.machine.locked_awake_since_ts = 0.0;
                         save_guard_state(data_dir, &fresh)
                             .map_err(|e| format!("failed to persist display-guard state: {e}"))?;
@@ -1032,6 +1055,11 @@ pub fn run_guard_tick_locked(
                     }
                     plan.next = fresh;
                 }
+                final_hid_idle = if plan.next.machine.locked_awake_since_ts > 0.0 {
+                    probe.hid_idle_secs_fast()
+                } else {
+                    None
+                };
             }
         }
         None => {}
@@ -2616,13 +2644,102 @@ mod tests {
         assert!(!p_predates_sleep.sleep_display);
         assert_eq!(p_predates_sleep.next.machine.locked_awake_since_ts, 135.0);
 
-        // 6. Pre-sleep TOCTOU barrier aborts cleanly if a fresh lock session starts between
-        //    plan evaluation and sleep submission (even if HID idle stayed >= 15s).
-        struct RelockedToctouProbe {
+        // 6. Intel (no display-on ts): observed display sleep while locked prevents backdating
+        //    a subsequent notification wake to the earlier lock timestamp.
+        let disp_asleep = MockDisplay::new(0.75, false);
+        let p_lock_100 = evaluate_guard_tick_plan_with_origins(
+            Some(false),
+            Some(true),
+            Some(4.0),
+            Some(100.0),
+            None,
+            true,
+            "nominal",
+            0,
+            &GuardState::default(),
+            104.0,
+            &disp_asleep,
+        );
+        assert_eq!(p_lock_100.next.machine.locked_awake_since_ts, 100.0);
+        *disp_asleep.asleep.lock().unwrap() = Some(true);
+        let p_obs_sleep = evaluate_guard_tick_plan_with_origins(
+            Some(false),
+            Some(true),
+            Some(9.0),
+            Some(100.0),
+            None,
+            true,
+            "nominal",
+            0,
+            &p_lock_100.next,
+            109.0,
+            &disp_asleep,
+        );
+        assert_eq!(p_obs_sleep.next.machine.locked_awake_since_ts, 0.0);
+        assert_eq!(
+            p_obs_sleep.next.machine.last_locked_display_asleep_ts,
+            109.0
+        );
+        // Steady-state asleep poll does not rewrite disk state.
+        let p_obs_sleep_again = evaluate_guard_tick_plan_with_origins(
+            Some(false),
+            Some(true),
+            Some(12.0),
+            Some(100.0),
+            None,
+            true,
+            "nominal",
+            0,
+            &p_obs_sleep.next,
+            112.0,
+            &disp_asleep,
+        );
+        assert!(!p_obs_sleep_again.changed);
+        // Notification wakes panel at 113; awake poll at 114 starts at 114 (NOT 100!).
+        *disp_asleep.asleep.lock().unwrap() = Some(false);
+        let p_intel_notif_wake = evaluate_guard_tick_plan_with_origins(
+            Some(false),
+            Some(true),
+            Some(14.0),
+            Some(100.0),
+            None,
+            true,
+            "nominal",
+            0,
+            &p_obs_sleep.next,
+            114.0,
+            &disp_asleep,
+        );
+        assert!(!p_intel_notif_wake.sleep_display);
+        assert_eq!(p_intel_notif_wake.next.machine.locked_awake_since_ts, 114.0);
+        // With Apple Silicon display-on ts = 113 > 109, wake still anchors precisely to 113.
+        let p_as_notif_wake = evaluate_guard_tick_plan_with_origins(
+            Some(false),
+            Some(true),
+            Some(14.0),
+            Some(100.0),
+            Some(113.0),
+            true,
+            "nominal",
+            0,
+            &p_obs_sleep.next,
+            114.0,
+            &disp_asleep,
+        );
+        assert!(!p_as_notif_wake.sleep_display);
+        assert_eq!(p_as_notif_wake.next.machine.locked_awake_since_ts, 113.0);
+
+        // 7. Pre-sleep TOCTOU barrier aborts cleanly on relock OR newer display wake, preserves
+        //    a newer timer written by a concurrent tick, and submits sleep once when unchanged.
+        struct OriginToctouProbe {
             now: f64,
-            calls: Mutex<u32>,
+            lock_calls: Mutex<u32>,
+            disp_calls: Mutex<u32>,
+            relock_on_second: bool,
+            rewake_on_second: bool,
+            concurrent_newer_timer_dir: Option<std::path::PathBuf>,
         }
-        impl ProbeBackend for RelockedToctouProbe {
+        impl ProbeBackend for OriginToctouProbe {
             fn static_host(&self) -> StaticHostInfo {
                 unreachable!()
             }
@@ -2639,33 +2756,121 @@ mod tests {
                 Some(20.0)
             }
             fn screen_locked_since_ts_fast(&self) -> Option<f64> {
-                let mut c = self.calls.lock().unwrap();
+                let mut c = self.lock_calls.lock().unwrap();
                 *c += 1;
-                if *c == 1 {
+                if *c == 1 || !self.relock_on_second {
                     Some(self.now - 20.0)
+                } else {
+                    if let Some(dir) = &self.concurrent_newer_timer_dir {
+                        // Simulate a concurrent tick persisting the fresh relock timer before
+                        // this cancelled tick reacquires FileLock.
+                        let mut st = load_guard_state(dir);
+                        st.machine.locked_awake_since_ts = self.now - 0.5;
+                        let _ = save_guard_state(dir, &st);
+                    }
+                    Some(self.now - 0.5)
+                }
+            }
+            fn builtin_display_on_ts_fast(&self) -> Option<f64> {
+                let mut c = self.disp_calls.lock().unwrap();
+                *c += 1;
+                if *c == 1 || !self.rewake_on_second {
+                    Some(self.now - 300.0)
                 } else {
                     Some(self.now - 0.5)
                 }
             }
-            fn builtin_display_on_ts_fast(&self, _now_epoch_secs: f64) -> Option<f64> {
-                Some(self.now - 300.0)
-            }
         }
-        let dir = std::env::temp_dir().join(format!(
+        let live_now = now_epoch_secs();
+
+        // 7a. Unchanged control submits sleep once.
+        let dir_ctrl = std::env::temp_dir().join(format!(
+            "mac-clamshell-origin-toctou-ctrl-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir_ctrl);
+        let disp_ctrl = MockDisplay::new(0.75, false);
+        let probe_ctrl = OriginToctouProbe {
+            now: live_now,
+            lock_calls: Mutex::new(0),
+            disp_calls: Mutex::new(0),
+            relock_on_second: false,
+            rewake_on_second: false,
+            concurrent_newer_timer_dir: None,
+        };
+        let _ = run_guard_tick_locked(&dir_ctrl, &probe_ctrl, &disp_ctrl).unwrap();
+        assert_eq!(*disp_ctrl.sleeps.lock().unwrap(), 1);
+        assert!(*probe_ctrl.lock_calls.lock().unwrap() >= 2);
+        let _ = std::fs::remove_dir_all(&dir_ctrl);
+
+        // 7b. Relock between planning and submission aborts and clears the cancelled timer.
+        let dir_relock = std::env::temp_dir().join(format!(
             "mac-clamshell-relock-origin-toctou-{}",
             std::process::id()
         ));
-        let _ = std::fs::remove_dir_all(&dir);
-        let live_now = now_epoch_secs();
-        let disp_toctou = MockDisplay::new(0.75, false);
-        let probe_toctou = RelockedToctouProbe {
+        let _ = std::fs::remove_dir_all(&dir_relock);
+        let disp_relock = MockDisplay::new(0.75, false);
+        let probe_relock = OriginToctouProbe {
             now: live_now,
-            calls: Mutex::new(0),
+            lock_calls: Mutex::new(0),
+            disp_calls: Mutex::new(0),
+            relock_on_second: true,
+            rewake_on_second: false,
+            concurrent_newer_timer_dir: None,
         };
-        let out_toctou = run_guard_tick_locked(&dir, &probe_toctou, &disp_toctou).unwrap();
-        assert_eq!(*disp_toctou.sleeps.lock().unwrap(), 0);
-        assert!(!out_toctou.lock_sleeping);
-        assert_eq!(load_guard_state(&dir).machine.locked_awake_since_ts, 0.0);
-        let _ = std::fs::remove_dir_all(&dir);
+        let out_relock = run_guard_tick_locked(&dir_relock, &probe_relock, &disp_relock).unwrap();
+        assert_eq!(*disp_relock.sleeps.lock().unwrap(), 0);
+        assert_eq!(*probe_relock.lock_calls.lock().unwrap(), 2);
+        assert!(!out_relock.lock_sleeping);
+        assert_eq!(
+            load_guard_state(&dir_relock).machine.locked_awake_since_ts,
+            0.0
+        );
+        let _ = std::fs::remove_dir_all(&dir_relock);
+
+        // 7c. Newer display wake between planning and submission aborts cleanly.
+        let dir_wake = std::env::temp_dir().join(format!(
+            "mac-clamshell-wake-origin-toctou-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir_wake);
+        let disp_wake = MockDisplay::new(0.75, false);
+        let probe_wake = OriginToctouProbe {
+            now: live_now,
+            lock_calls: Mutex::new(0),
+            disp_calls: Mutex::new(0),
+            relock_on_second: false,
+            rewake_on_second: true,
+            concurrent_newer_timer_dir: None,
+        };
+        let out_wake = run_guard_tick_locked(&dir_wake, &probe_wake, &disp_wake).unwrap();
+        assert_eq!(*disp_wake.sleeps.lock().unwrap(), 0);
+        assert_eq!(*probe_wake.disp_calls.lock().unwrap(), 2);
+        assert!(!out_wake.lock_sleeping);
+        let _ = std::fs::remove_dir_all(&dir_wake);
+
+        // 7d. Cancelling an old plan preserves a newer timer persisted concurrently by another tick.
+        let dir_race = std::env::temp_dir().join(format!(
+            "mac-clamshell-newer-timer-toctou-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir_race);
+        let disp_race = MockDisplay::new(0.75, false);
+        let probe_race = OriginToctouProbe {
+            now: live_now,
+            lock_calls: Mutex::new(0),
+            disp_calls: Mutex::new(0),
+            relock_on_second: true,
+            rewake_on_second: false,
+            concurrent_newer_timer_dir: Some(dir_race.clone()),
+        };
+        let _ = run_guard_tick_locked(&dir_race, &probe_race, &disp_race).unwrap();
+        assert_eq!(*disp_race.sleeps.lock().unwrap(), 0);
+        let preserved = load_guard_state(&dir_race).machine.locked_awake_since_ts;
+        assert!(
+            (preserved - (live_now - 0.5)).abs() < 0.01,
+            "must preserve concurrent newer timer, got {preserved}"
+        );
+        let _ = std::fs::remove_dir_all(&dir_race);
     }
 }
