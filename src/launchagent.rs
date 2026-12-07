@@ -222,6 +222,8 @@ pub fn render_launchagent_plist(bin_path: &Path, data_dir: &Path, interval_secs:
   </array>
   <key>StartInterval</key>
   <integer>{interval_secs}</integer>
+  <key>ThrottleInterval</key>
+  <integer>1</integer>
   <key>RunAtLoad</key>
   <true/>
   <key>ProcessType</key>
@@ -548,9 +550,14 @@ mod tests {
 
         let p_path = agents.join(format!("{LAUNCHAGENT_LABEL}.plist"));
         let xml = render_launchagent_plist(Path::new("/usr/bin/true"), &dir, 10);
+        assert!(xml.contains("<key>ThrottleInterval</key>\n  <integer>1</integer>"));
         assert!(xml.contains("<string>Standard</string>"));
         assert!(!xml.contains("<key>Nice</key>"));
         assert!(!xml.contains("<key>LowPriorityIO</key>"));
+
+        let xml_5s = render_launchagent_plist(Path::new("/usr/bin/true"), &dir, 5);
+        assert!(xml_5s.contains("<key>StartInterval</key>\n  <integer>5</integer>"));
+        assert!(xml_5s.contains("<key>ThrottleInterval</key>\n  <integer>1</integer>"));
         atomic_write_in_owned_dir(&p_path, xml.as_bytes()).unwrap();
 
         assert_eq!(

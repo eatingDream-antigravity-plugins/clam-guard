@@ -132,6 +132,8 @@ cat > "$TMP_PLIST" <<EOF
   </array>
   <key>StartInterval</key>
   <integer>${INTERVAL}</integer>
+  <key>ThrottleInterval</key>
+  <integer>1</integer>
   <key>RunAtLoad</key>
   <true/>
   <key>ProcessType</key>

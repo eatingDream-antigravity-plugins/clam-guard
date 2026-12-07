@@ -87,6 +87,14 @@ pub trait ProbeBackend: Send + Sync {
     fn hid_idle_secs_fast(&self) -> Option<f64> {
         None
     }
+    /// Uncached Unix epoch timestamp (seconds) when the current screen lock started, if locked.
+    fn screen_locked_since_ts_fast(&self) -> Option<f64> {
+        None
+    }
+    /// Uncached Unix epoch timestamp (seconds) when the built-in display last powered on, if known.
+    fn builtin_display_on_ts_fast(&self, _now_epoch_secs: f64) -> Option<f64> {
+        None
+    }
 }
 
 pub fn parse_bool_token(val: &str) -> Option<bool> {
@@ -772,11 +780,13 @@ mod native {
         causes_sleep_key: *const libc::c_void,
         console_users_key: *const libc::c_void,
         screen_locked_key: *const libc::c_void,
+        screen_locked_time_key: *const libc::c_void,
         on_console_key: *const libc::c_void,
         login_done_key: *const libc::c_void,
         hid_idle_key: *const libc::c_void,
         external_key: *const libc::c_void,
         iomfb_brightness_key: *const libc::c_void,
+        display_on_cont_ts_key: *const libc::c_void,
         io_pm_key: *const libc::c_void,
         dev_power_key: *const libc::c_void,
         cur_power_key: *const libc::c_void,
@@ -931,11 +941,13 @@ mod native {
             let causes_sleep_key = mk_str("AppleClamshellCausesSleep")?;
             let console_users_key = mk_str("IOConsoleUsers")?;
             let screen_locked_key = mk_str("CGSSessionScreenIsLocked")?;
+            let screen_locked_time_key = mk_str("CGSSessionScreenLockedTime")?;
             let on_console_key = mk_str("kCGSSessionOnConsoleKey")?;
             let login_done_key = mk_str("kCGSessionLoginDoneKey")?;
             let hid_idle_key = mk_str("HIDIdleTime")?;
             let external_key = mk_str("external")?;
             let iomfb_brightness_key = mk_str("IOMFBBrightnessLevel")?;
+            let display_on_cont_ts_key = mk_str("displayOnContinuousTimestamp")?;
             let io_pm_key = mk_str("IOPowerManagement")?;
             let dev_power_key = mk_str("DevicePowerState")?;
             let cur_power_key = mk_str("CurrentPowerState")?;
@@ -1105,11 +1117,13 @@ mod native {
                 causes_sleep_key,
                 console_users_key,
                 screen_locked_key,
+                screen_locked_time_key,
                 on_console_key,
                 login_done_key,
                 hid_idle_key,
                 external_key,
                 iomfb_brightness_key,
+                display_on_cont_ts_key,
                 io_pm_key,
                 dev_power_key,
                 cur_power_key,
@@ -1144,6 +1158,18 @@ mod native {
             let mut out: i64 = 0;
             ((self.cf_number_get_value)(val, K_CF_NUMBER_SINT64_TYPE, (&raw mut out).cast()) != 0)
                 .then_some(out)
+        }
+
+        unsafe fn cf_f64(&self, val: *const libc::c_void) -> Option<f64> {
+            const K_CF_NUMBER_FLOAT64_TYPE: isize = 6;
+            if val.is_null() || (self.cf_get_type_id)(val) != (self.cf_number_type_id)() {
+                return None;
+            }
+            let mut out: f64 = 0.0;
+            let ok =
+                (self.cf_number_get_value)(val, K_CF_NUMBER_FLOAT64_TYPE, (&raw mut out).cast())
+                    != 0;
+            (ok && out.is_finite()).then_some(out)
         }
 
         unsafe fn cf_u64_or_data(&self, val: *const libc::c_void) -> Option<u64> {
@@ -1332,20 +1358,23 @@ mod native {
         }
     }
 
-    /// Native `< 0.1ms` macOS console session lock check via `IORegistryGetRootEntry` -> `IOConsoleUsers`.
-    pub fn screen_locked_iokit() -> Option<bool> {
-        let api = iokit_api()?;
+    /// Native `< 0.1ms` macOS console session lock & lock-timestamp check via `IORegistryGetRootEntry` -> `IOConsoleUsers`.
+    fn console_user_lock_iokit() -> (Option<bool>, Option<f64>) {
+        let Some(api) = iokit_api() else {
+            return (None, None);
+        };
         unsafe {
             let root = (api.get_root_entry)(0);
             if root == 0 {
-                return None;
+                return (None, None);
             }
             let arr = (api.create_cf_property)(root, api.console_users_key, std::ptr::null(), 0);
             let _ = (api.object_release)(root);
             if arr.is_null() {
-                return None;
+                return (None, None);
             }
-            let mut result = None;
+            let mut locked_result = None;
+            let mut locked_time = None;
             if (api.cf_get_type_id)(arr) == (api.cf_array_type_id)() {
                 let count = (api.cf_array_get_count)(arr);
                 let mut target_dict: *const libc::c_void = std::ptr::null();
@@ -1369,7 +1398,12 @@ mod native {
                 if !target_dict.is_null() {
                     let locked_val = (api.cf_dict_get_value)(target_dict, api.screen_locked_key);
                     if let Some(locked) = api.cf_bool(locked_val) {
-                        result = Some(locked);
+                        locked_result = Some(locked);
+                        if locked {
+                            let ts_val =
+                                (api.cf_dict_get_value)(target_dict, api.screen_locked_time_key);
+                            locked_time = api.cf_f64(ts_val).filter(|&v| v > 0.0);
+                        }
                     } else {
                         let active_session = api
                             .cf_bool((api.cf_dict_get_value)(target_dict, api.on_console_key))
@@ -1378,13 +1412,102 @@ mod native {
                                 .cf_bool((api.cf_dict_get_value)(target_dict, api.login_done_key))
                                 .unwrap_or(false);
                         if active_session {
-                            result = Some(false);
+                            locked_result = Some(false);
                         }
                     }
                 }
             }
             (api.cf_release)(arr);
-            result
+            (locked_result, locked_time)
+        }
+    }
+
+    pub fn screen_locked_iokit() -> Option<bool> {
+        console_user_lock_iokit().0
+    }
+
+    pub fn screen_locked_since_ts_iokit() -> Option<f64> {
+        console_user_lock_iokit().1
+    }
+
+    #[repr(C)]
+    struct MachTimebaseInfo {
+        numer: u32,
+        denom: u32,
+    }
+
+    extern "C" {
+        fn mach_continuous_time() -> u64;
+        fn mach_timebase_info(info: *mut MachTimebaseInfo) -> i32;
+    }
+
+    fn mach_ticks_to_secs(delta_ticks: u64) -> Option<f64> {
+        static TIMEBASE: OnceLock<Option<(u32, u32)>> = OnceLock::new();
+        let &(numer, denom) = TIMEBASE
+            .get_or_init(|| {
+                let mut info = MachTimebaseInfo { numer: 0, denom: 0 };
+                let rc = unsafe { mach_timebase_info(&mut info) };
+                (rc == 0 && info.numer > 0 && info.denom > 0).then_some((info.numer, info.denom))
+            })
+            .as_ref()?;
+        let ns = (delta_ticks as u128).saturating_mul(numer as u128) / (denom as u128);
+        let secs = (ns as f64) / 1_000_000_000.0;
+        (secs.is_finite() && secs >= 0.0).then_some(secs)
+    }
+
+    /// Native `< 0.1ms` built-in display last power-on Unix epoch timestamp via Apple Silicon
+    /// `AppleCLCD2` `"displayOnContinuousTimestamp"`. Returns `None` on Intel or when unavailable.
+    pub fn builtin_display_on_ts_iokit(now_epoch_secs: f64) -> Option<f64> {
+        if !now_epoch_secs.is_finite() || now_epoch_secs <= 0.0 {
+            return None;
+        }
+        let api = iokit_api()?;
+        unsafe {
+            let clcd_match = (api.service_matching)(c"AppleCLCD2".as_ptr());
+            if clcd_match.is_null() {
+                return None;
+            }
+            let mut iter: u32 = 0;
+            let rc = (api.get_matching_services)(0, clcd_match, &mut iter);
+            if rc != 0 || iter == 0 {
+                return None;
+            }
+            let now_ticks = mach_continuous_time();
+            let mut latest_on_ticks: Option<u64> = None;
+            loop {
+                let entry = (api.iterator_next)(iter);
+                if entry == 0 {
+                    break;
+                }
+                let ext_prop =
+                    (api.create_cf_property)(entry, api.external_key, std::ptr::null(), 0);
+                let is_external = api.cf_bool(ext_prop) == Some(true);
+                if !ext_prop.is_null() {
+                    (api.cf_release)(ext_prop);
+                }
+                if !is_external {
+                    let on_prop = (api.create_cf_property)(
+                        entry,
+                        api.display_on_cont_ts_key,
+                        std::ptr::null(),
+                        0,
+                    );
+                    if let Some(on_ticks) = api.cf_u64_or_data(on_prop) {
+                        if on_ticks > 0 && on_ticks <= now_ticks {
+                            latest_on_ticks =
+                                Some(latest_on_ticks.map_or(on_ticks, |prev| prev.max(on_ticks)));
+                        }
+                    }
+                    if !on_prop.is_null() {
+                        (api.cf_release)(on_prop);
+                    }
+                }
+                let _ = (api.object_release)(entry);
+            }
+            let _ = (api.object_release)(iter);
+            let elapsed_secs = mach_ticks_to_secs(now_ticks.saturating_sub(latest_on_ticks?))?;
+            let ts = now_epoch_secs - elapsed_secs;
+            (ts.is_finite() && ts > 0.0).then_some(ts)
         }
     }
 
@@ -1918,6 +2041,37 @@ fn probe_hid_idle_secs() -> Option<f64> {
     None
 }
 
+fn probe_screen_locked_since_ts() -> Option<f64> {
+    #[cfg(any(test, feature = "test-mocks"))]
+    if mock_host_enabled() || mock_value("MAC_CLAMSHELL_MOCK_SCREEN_LOCKED").is_some() {
+        return None;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        native::screen_locked_since_ts_iokit()
+            .or_else(super::display_ffi::session_locked_since_ts_fast)
+    }
+    #[cfg(not(target_os = "macos"))]
+    None
+}
+
+fn probe_builtin_display_on_ts(now_epoch_secs: f64) -> Option<f64> {
+    #[cfg(any(test, feature = "test-mocks"))]
+    if mock_host_enabled() || mock_value("MAC_CLAMSHELL_MOCK_DISPLAY").is_some() {
+        let _ = now_epoch_secs;
+        return None;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        native::builtin_display_on_ts_iokit(now_epoch_secs)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = now_epoch_secs;
+        None
+    }
+}
+
 fn probe_display_asleep() -> Option<bool> {
     #[cfg(any(test, feature = "test-mocks"))]
     {
@@ -2109,6 +2263,14 @@ impl ProbeBackend for MacOsProbeBackend {
 
     fn hid_idle_secs_fast(&self) -> Option<f64> {
         probe_hid_idle_secs()
+    }
+
+    fn screen_locked_since_ts_fast(&self) -> Option<f64> {
+        probe_screen_locked_since_ts()
+    }
+
+    fn builtin_display_on_ts_fast(&self, now_epoch_secs: f64) -> Option<f64> {
+        probe_builtin_display_on_ts(now_epoch_secs)
     }
 
     fn probe_hardware(&self) -> HardwareProbe {

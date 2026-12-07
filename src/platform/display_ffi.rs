@@ -222,6 +222,8 @@ mod darwin {
         fn CFGetTypeID(value: *const c_void) -> usize;
         fn CFBooleanGetTypeID() -> usize;
         fn CFBooleanGetValue(value: *const c_void) -> u8;
+        fn CFNumberGetTypeID() -> usize;
+        fn CFNumberGetValue(number: *const c_void, the_type: isize, value_ptr: *mut c_void) -> u8;
         fn CFRelease(value: *const c_void);
     }
 
@@ -248,6 +250,37 @@ mod darwin {
             };
             CFRelease(dict);
             locked
+        }
+    }
+
+    #[cfg(not(test))]
+    pub fn session_locked_since_ts() -> Option<f64> {
+        const K_CF_NUMBER_FLOAT64_TYPE: isize = 6;
+        unsafe {
+            let dict = CGSessionCopyCurrentDictionary();
+            if dict.is_null() {
+                return None;
+            }
+            let key = CFStringCreateWithCString(
+                std::ptr::null(),
+                c"CGSSessionScreenLockedTime".as_ptr(),
+                0x0800_0100, // kCFStringEncodingUTF8
+            );
+            let ts = if key.is_null() {
+                None
+            } else {
+                let val = CFDictionaryGetValue(dict, key);
+                CFRelease(key);
+                if !val.is_null() && CFGetTypeID(val) == CFNumberGetTypeID() {
+                    let mut out: f64 = 0.0;
+                    let ok = CFNumberGetValue(val, K_CF_NUMBER_FLOAT64_TYPE, (&raw mut out).cast());
+                    (ok != 0 && out.is_finite() && out > 0.0).then_some(out)
+                } else {
+                    None
+                }
+            };
+            CFRelease(dict);
+            ts
         }
     }
 
@@ -654,6 +687,16 @@ pub fn session_is_locked_fast() -> Option<bool> {
 
 #[cfg(any(not(target_os = "macos"), test))]
 pub fn session_is_locked_fast() -> Option<bool> {
+    None
+}
+
+#[cfg(all(target_os = "macos", not(test)))]
+pub fn session_locked_since_ts_fast() -> Option<f64> {
+    darwin::session_locked_since_ts()
+}
+
+#[cfg(any(not(target_os = "macos"), test))]
+pub fn session_locked_since_ts_fast() -> Option<f64> {
     None
 }
 
