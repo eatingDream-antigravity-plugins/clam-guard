@@ -722,6 +722,8 @@ pub struct GuardMachineState {
     pub last_restore_ts: f64,
     #[serde(default, skip_serializing_if = "is_zero_f64")]
     pub locked_awake_since_ts: f64,
+    #[serde(default, skip_serializing_if = "is_zero_f64")]
+    pub last_locked_display_asleep_ts: f64,
 }
 
 impl Default for GuardMachineState {
@@ -735,6 +737,7 @@ impl Default for GuardMachineState {
             pre_thermal_brightness: None,
             last_restore_ts: 0.0,
             locked_awake_since_ts: 0.0,
+            last_locked_display_asleep_ts: 0.0,
         }
     }
 }
