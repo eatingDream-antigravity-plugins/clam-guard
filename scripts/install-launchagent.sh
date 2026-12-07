@@ -135,13 +135,7 @@ cat > "$TMP_PLIST" <<EOF
   <key>RunAtLoad</key>
   <true/>
   <key>ProcessType</key>
-  <string>Background</string>
-  <key>LowPriorityIO</key>
-  <true/>
-  <key>LowPriorityBackgroundIO</key>
-  <true/>
-  <key>Nice</key>
-  <integer>15</integer>
+  <string>Standard</string>
   <key>StandardOutPath</key>
   <string>${LOG_DIR}/display-guard.log</string>
   <key>StandardErrorPath</key>

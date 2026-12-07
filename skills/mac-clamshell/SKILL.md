@@ -37,7 +37,7 @@ Binary: `~/.gemini/config/plugins/mac-clamshell-mcp/bin/mac-clamshell-mcp` (writ
   - `acClosedProfile`: `"utility"` | `"eco"` (default mode when plugged in & lid closed)
   - `thermalBrightCapPct`: `0` (off) or `1..100` (open-lid brightness cap when hot; GUI presets `0`/`30`/`50`/`70`)
   - `guardEnabled`: `true` | `false` (enable 24/7 closed-lid & lock-screen display guard)
-  - `lockAutoSleep`: `true` | `false` (auto-sleep display 4s after screen lock while open without changing brightness)
+  - `lockAutoSleep`: `true` | `false` (auto-sleep display after 15s of HID inactivity while locked and open, without changing brightness)
   - `pollIntervalSec`: `0` (auto) or `1..300` (foreground refresh rate)
   - `bgPollIntervalSec`: `0` (auto), `-1` (paused), or `1..3600` (background refresh rate)
   - `modeOverride` (`auto`/`normal`/`utility`/`eco`/`strict`) & `maxJobsOverride` (`0..64`) — see `docs/ai-guide.md` for full reference.

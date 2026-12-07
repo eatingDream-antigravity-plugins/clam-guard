@@ -225,13 +225,7 @@ pub fn render_launchagent_plist(bin_path: &Path, data_dir: &Path, interval_secs:
   <key>RunAtLoad</key>
   <true/>
   <key>ProcessType</key>
-  <string>Background</string>
-  <key>LowPriorityIO</key>
-  <true/>
-  <key>LowPriorityBackgroundIO</key>
-  <true/>
-  <key>Nice</key>
-  <integer>15</integer>
+  <string>Standard</string>
   <key>StandardOutPath</key>
   <string>{out_esc}</string>
   <key>StandardErrorPath</key>
@@ -554,6 +548,9 @@ mod tests {
 
         let p_path = agents.join(format!("{LAUNCHAGENT_LABEL}.plist"));
         let xml = render_launchagent_plist(Path::new("/usr/bin/true"), &dir, 10);
+        assert!(xml.contains("<string>Standard</string>"));
+        assert!(!xml.contains("<key>Nice</key>"));
+        assert!(!xml.contains("<key>LowPriorityIO</key>"));
         atomic_write_in_owned_dir(&p_path, xml.as_bytes()).unwrap();
 
         assert_eq!(
