@@ -2,6 +2,13 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.7.4](https://github.com/eatingDream-antigravity-plugins/clam-guard/compare/v1.7.3...v1.7.4) (2026-12-07)
+
+
+### Bug Fixes
+
+* **guard:** require HID idle and eliminate lock auto-sleep TOCTOU race ([#69](https://github.com/eatingDream-antigravity-plugins/clam-guard/issues/69)) ([6467a60](https://github.com/eatingDream-antigravity-plugins/clam-guard/commit/6467a60416e1d8227ad3b2ad96845f5aae9b2934))
+
 ## [1.7.3](https://github.com/eatingDream-antigravity-plugins/clam-guard/compare/v1.7.2...v1.7.3) (2026-12-04)
 
 
