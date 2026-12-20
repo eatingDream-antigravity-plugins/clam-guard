@@ -6,7 +6,7 @@ Contributions to [Clam Guard (mac-clamshell-mcp)](https://github.com/eatingDream
 
 - Use short-lived branches from `main` (`feat/`, `fix/`, `docs/`, `refactor/`, `test/`, `chore/`, `ci/`) and submit Pull Requests with [Conventional Commits](https://www.conventionalcommits.org/) titles.
 - Configure a GitHub noreply commit email (`<id>+<login>@users.noreply.github.com`); never commit secrets, tokens, private keys, personal hostnames/paths, or real credentials.
-- Contributions are licensed under the [MIT License](LICENSE).
+- Contributions are licensed under the [MITNC-1.0 License](LICENSE).
 
 ## Local checks before pushing
 

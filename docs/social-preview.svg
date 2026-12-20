@@ -79,7 +79,7 @@
   </text>
 
   <!-- Evergreen Footer (ZERO hardcoded semver) -->
-  <text x="72" y="576" font-size="13.5" fill="#6E788E">macOS · Apple Silicon &amp; Intel · Native Rust · MIT License</text>
+  <text x="72" y="576" font-size="13.5" fill="#6E788E">macOS · Apple Silicon &amp; Intel · Native Rust · MITNC-1.0 License</text>
 
   <!-- Right Column: Lucid Indigo Wave 2 Dashboard Mockup -->
   <rect x="700" y="54" width="512" height="532" rx="22" fill="#12151E" stroke="#F2F4F8" stroke-opacity="0.12" stroke-width="1.5"/>
