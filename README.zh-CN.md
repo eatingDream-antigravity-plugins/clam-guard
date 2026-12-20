@@ -14,7 +14,7 @@ Clam Guard 能在你合上 MacBook 机盖时保持系统唤醒且内屏熄灭，
 [![Release](assets/release-badge.svg)](https://github.com/eatingDream-antigravity-plugins/clam-guard/releases)
 ![Built with Rust](https://img.shields.io/badge/built%20with-Rust-12151E?logo=rust&logoColor=white)
 ![macOS](https://img.shields.io/badge/macOS-Apple%20Silicon%20%7C%20Intel-12151E?logo=apple&logoColor=white)
-[![License: MIT](https://img.shields.io/badge/license-MIT-12151E)](LICENSE)
+[![License: MITNC-1.0](https://img.shields.io/badge/license-MITNC--1.0-12151E)](LICENSE)
 
 <br>
 
@@ -92,4 +92,4 @@ npx skills add eatingDream-antigravity-plugins/clam-guard
 
 ## 许可证
 
-本项目基于 [MIT License](LICENSE) 开源。
+本项目基于 [MITNC-1.0 License](LICENSE) 发布。
