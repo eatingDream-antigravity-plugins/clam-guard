@@ -2,6 +2,13 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.7.6](https://github.com/eatingDream-antigravity-plugins/clam-guard/compare/v1.7.5...v1.7.6) (2026-12-21)
+
+
+### Bug Fixes
+
+* **panel:** sync Panel Kit v0.5.2 (9e1647aa35f4) ([#80](https://github.com/eatingDream-antigravity-plugins/clam-guard/issues/80)) ([23e3be1](https://github.com/eatingDream-antigravity-plugins/clam-guard/commit/23e3be13f6e2311b5444ff285613fd7bfb0761d2))
+
 ## [1.7.5](https://github.com/eatingDream-antigravity-plugins/clam-guard/compare/v1.7.4...v1.7.5) (2026-12-07)
 
 
