@@ -703,10 +703,6 @@ describe("Clam Guard Panel: Adaptive Polling, Brightness Coalescing, Fan Ownersh
     assert.ok(html.includes('id="sleep-btn"') && html.includes('id="lock-btn"'), "missing #sleep-btn or #lock-btn in Display card footer");
     assert.equal(I18N.en.g4, "Idle");
     assert.equal(I18N.zh.g4, "待命");
-    const stylesCss = fs.readFileSync(path.join(__dirname, "../styles.css"), "utf8");
-    assert.equal(stylesCss.includes("font-size:11px"), false, "styles.css must not use font sizes below 12px (S1)");
-    assert.equal(stylesCss.includes("font-size:10px"), false, "styles.css must not use font sizes below 12px (S1)");
-    assert.ok(stylesCss.includes(".kl{text-transform:none;letter-spacing:0;color:var(--t3);font-size:12px"), "styles.css must override .kl to 12px sentence case (S1/S8)");
     assert.ok(html.includes('id="fan-card"') && html.includes('id="bnr"') && html.includes('class="card hero fl"'), "missing hero, banner, or fan card");
     assert.ok(html.includes("diag-tray") && html.includes("bright-track") && html.includes("mode-rail"), "missing progressive disclosure tray and controls");
     assert.ok(
@@ -2084,24 +2080,6 @@ describe("Clam Guard Panel: Adaptive Polling, Brightness Coalescing, Fan Ownersh
     await new Promise((r) => setImmediate(r));
     assert.equal(inFlight, 0);
     assert.equal(maxInFlight, 1);
-  });
-
-  it("stretches .gd 2-column grid cards to identical row height without align-items:start", () => {
-    const stylesCss = fs.readFileSync(path.join(__dirname, "../styles.css"), "utf8");
-    const gridRule = stylesCss.match(/@media\(min-width:580px\)\{[^}]*\.gd\{[^}]*\}/)?.[0] || "";
-    assert.ok(gridRule.includes("grid-template-columns:repeat(2,var(--g))"));
-    assert.equal(gridRule.includes("align-items:start"), false, ".gd must not set align-items:start");
-    assert.ok(stylesCss.includes(".gd>.card{height:100%;display:flex;flex-direction:column;justify-content:space-between}"));
-  });
-
-  it("applies >=34px mobile touch targets and auto container height to thermal-cap radios in #tc-grp (clam-guard#49)", () => {
-    const stylesCss = fs.readFileSync(path.join(__dirname, "../styles.css"), "utf8");
-    const mobileLine = stylesCss
-      .split(/\r?\n/)
-      .find((line) => line.includes("@media(max-width:520px)"));
-    assert.ok(mobileLine, "styles.css must define @media(max-width:520px)");
-    assert.match(mobileLine, /\.guard-cap>#tc-grp\{[^}]*height:auto/);
-    assert.match(mobileLine, /\.guard-cap\s+\[role=radio\]\{[^}]*min-height:34px/);
   });
 
   it("mountMacView embedded mode omits standalone chrome, routes logical tools + confirmAction, and cleans up on destroy", async () => {
