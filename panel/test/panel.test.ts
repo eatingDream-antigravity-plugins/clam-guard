@@ -703,6 +703,11 @@ describe("Clam Guard Panel: Adaptive Polling, Brightness Coalescing, Fan Ownersh
     assert.ok(html.includes('id="sleep-btn"') && html.includes('id="lock-btn"'), "missing #sleep-btn or #lock-btn in Display card footer");
     assert.equal(I18N.en.g4, "Idle");
     assert.equal(I18N.zh.g4, "待命");
+    const stylesCss = fs.readFileSync(path.join(__dirname, "../styles.css"), "utf8");
+    assert.ok(
+      !/\bfont(?:-size)?:\s*(?:10|11)(?:\.\d+)?px\b/.test(stylesCss),
+      "styles.css must not use font sizes below 12px (S1)"
+    );
     assert.ok(html.includes('id="fan-card"') && html.includes('id="bnr"') && html.includes('class="card hero fl"'), "missing hero, banner, or fan card");
     assert.ok(html.includes("diag-tray") && html.includes("bright-track") && html.includes("mode-rail"), "missing progressive disclosure tray and controls");
     assert.ok(
@@ -2080,6 +2085,16 @@ describe("Clam Guard Panel: Adaptive Polling, Brightness Coalescing, Fan Ownersh
     await new Promise((r) => setImmediate(r));
     assert.equal(inFlight, 0);
     assert.equal(maxInFlight, 1);
+  });
+
+  it("applies >=34px mobile touch targets and auto container height to thermal-cap radios in #tc-grp (clam-guard#49)", () => {
+    const stylesCss = fs.readFileSync(path.join(__dirname, "../styles.css"), "utf8");
+    const mobileLine = stylesCss
+      .split(/\r?\n/)
+      .find((line) => line.includes("@media(max-width:520px)"));
+    assert.ok(mobileLine, "styles.css must define @media(max-width:520px)");
+    assert.match(mobileLine, /\.guard-cap>#tc-grp\{[^}]*height:auto/);
+    assert.match(mobileLine, /\.guard-cap\s+\[role=radio\]\{[^}]*min-height:34px/);
   });
 
   it("mountMacView embedded mode omits standalone chrome, routes logical tools + confirmAction, and cleans up on destroy", async () => {
