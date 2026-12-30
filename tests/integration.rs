@@ -1357,6 +1357,41 @@ fn production_binary_ignores_mock_env_vars() {
 #[test]
 fn install_scripts_enforce_security_hardening() {
     let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let install_sh = fs::read_to_string(repo_root.join("scripts/install.sh")).unwrap();
+    let install_plugin_sh =
+        fs::read_to_string(repo_root.join("scripts/install-plugin.sh")).unwrap();
+    let install_agent_sh =
+        fs::read_to_string(repo_root.join("scripts/install-launchagent.sh")).unwrap();
+
+    // Structural checks on install.sh & install-plugin.sh
+    for (name, body) in [
+        ("scripts/install.sh", &install_sh),
+        ("scripts/install-plugin.sh", &install_plugin_sh),
+    ] {
+        assert!(
+            body.contains("^(localhost|127\\.0\\.0\\.1|\\[::1\\]):[0-9]{1,5}$"),
+            "{name} must validate ANTIGRAVITY_LS_ADDRESS against loopback regex"
+        );
+        assert!(
+            body.contains("curl -sf --connect-timeout 2 --max-time 5 -K -"),
+            "{name} must pass CSRF header via curl -K - with timeouts"
+        );
+        assert!(
+            !body.contains("-H \"x-codeium-csrf-token"),
+            "{name} must never pass x-codeium-csrf-token via -H argv"
+        );
+    }
+    assert!(install_sh.contains("^v[0-9]+\\.[0-9]+\\.[0-9]+([-.][0-9A-Za-z.]+)?$"));
+    assert!(install_sh.contains("find \"$STAGE\" -type l"));
+
+    // Structural checks on install-launchagent.sh
+    assert!(install_agent_sh.contains("[ -L \"$PLIST_PATH\" ]"));
+    assert!(install_agent_sh.contains("[:cntrl:]"));
+    assert!(install_agent_sh.contains("umask 077"));
+    assert!(install_agent_sh.contains("mktemp"));
+    assert!(install_agent_sh.contains("chmod 0600"));
+    assert!(install_agent_sh.contains("/usr/bin/plutil -lint \"$TMP_PLIST\""));
+    assert!(install_agent_sh.contains("mv -f \"$TMP_PLIST\" \"$PLIST_PATH\""));
 
     // Behavioral checks: install.sh rejects traversal versions before network
     let bad_ver = Command::new("sh")
